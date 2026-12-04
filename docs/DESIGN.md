@@ -35,12 +35,24 @@ buildmyml bench                                      # 同一個模型在 CPU / 
 
 輸入檔：`.csv`、`.tsv`（依副檔名，或 `--sep`），第一列是欄名，UTF-8。
 
-### 教學範例資料（讓讀者一行指令就能跑）
+### 教學範例資料：工具不下載，只驗證
+
+buildMyML **不內建下載**。公開資料由使用者自己從原始來源下載（文章裡給 `curl` 指令和來源、使用條件的連結），理由：
+
+* 使用者自己看到來源和使用條件，自己決定要不要下載；工具不替任何資料集背書，也不經手、不轉散布
+* 需要登入或同意條款的來源（例如 Kaggle），本來就不該由工具代為處理
+* 來源網址改了，改文章就好，不用發新版套件
+
+工具做的是**驗證**：內建一份「已知教學資料」清單（名稱、來源網址、使用條件連結、sha256）。
+`inspect` / `run` 讀到的檔案如果符合清單上的 sha256，就回報「這是 titanic3，跟文章用的是同一份」並附上來源；
+不符合就說明「不是同一份檔案，數字可能跟文章不同」。
 
 ```bash
-buildmyml get titanic          # 下載 titanic3.csv 並比對 sha256（不放進套件：內含真實乘客姓名）
-buildmyml make captcha         # v2：自己產生驗證碼圖片 + CSV（固定 seed、套件版本，印出 sha256 指紋）
+curl -L -o titanic3.csv https://hbiostat.org/data/repo/titanic3.csv   # 來源、使用條件見文章
+buildmyml inspect titanic3.csv      # → 已知資料 titanic3（sha256 相符）
 ```
+
+自己產生的資料不受此限：`buildmyml make captcha`（v2）用使用者自己安裝的 `captcha` 套件產生圖片，固定 seed 與套件版本，印出 sha256 指紋。
 
 每個範例附一份「教學劇本」：文章裡的每一個實驗對應一行 `buildmyml` 指令，數字可以重現。
 
@@ -129,9 +141,9 @@ runs/<run>/
 
 | 文章 | 需要的版本 | 讀者要跑的 |
 |---|---|---|
-| （一）鐵達尼號 | v1 | `get titanic` → `inspect` → `run`（含稱謂、家人數等欄位運算）→ `report` |
+| （一）鐵達尼號 | v1 | `curl` 下載 → `inspect`（驗證 sha256） → `run`（含稱謂、家人數等欄位運算）→ `report` |
 | （二）驗證碼辨識 | v2 | `make captcha` → `run`（1 千 / 1 萬 / 10 萬張）→ `bench` → `colab run --gpu L4` |
-| （三）空拍影像動物計數 | v3 | 下載公開資料 → 切塊 → `run` → `colab run` |
+| （三）空拍影像動物計數 | v3 | 照文章從原始來源下載（確認使用條件）→ 切塊 → `run` → `colab run` |
 
 ## 不做的事
 
