@@ -1,0 +1,56 @@
+# Publish to PyPI when a GitHub Release is published.
+# Create the release on GitHub with a new tag named after the package version, e.g. v1.20261129.1105647
+# (src/buildmyml/_version.py). The tag must match the version, the tests must pass, then the package is built and
+# uploaded with PyPI trusted publishing (OIDC) — no API token is stored in GitHub.
+#
+# One-time setup on PyPI: pypi.org → Account settings → Publishing → Add a new pending publisher
+#   PyPI project name: buildMyML · Owner: changyy · Repository: py-buildMyML
+#   Workflow name: python-publish.yml · Environment name: pypi
+name: Publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Tag must match the package version
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/buildmyml/_version.py)
+          echo "package version $version, release tag $GITHUB_REF_NAME"
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::release tag $GITHUB_REF_NAME does not match the package version $version"
+            exit 1
+          fi
+      - name: Test
+        run: |
+          uv sync --locked
+          uv run pytest -q
+      - name: Build
+        run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write   # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

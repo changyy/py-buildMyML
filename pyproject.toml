@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "buildMyML"
+# Version is read from src/buildmyml/_version.py. Scheme: 1.YYYYmmdd.1HHmmss
+dynamic = ["version"]
+description = "Transparent, step-by-step machine learning on your own CSV/TSV: pick input and output columns, and every step (types, transforms, baselines, models, diagnoses) reports what it did and why — on a Mac or a Colab GPU."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Yuan-Yi Chang" }]
+keywords = ["machine-learning", "automl", "education", "pytorch", "csv", "tabular", "colab", "mps"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.26",
+    "torch>=2.2",
+]
+
+[project.urls]
+Homepage = "https://github.com/changyy/py-buildMyML"
+Repository = "https://github.com/changyy/py-buildMyML"
+Issues = "https://github.com/changyy/py-buildMyML/issues"
+Changelog = "https://github.com/changyy/py-buildMyML/blob/main/CHANGELOG.md"
+
+[project.scripts]
+buildmyml = "buildmyml.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.hatch.version]
+path = "src/buildmyml/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/buildmyml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
