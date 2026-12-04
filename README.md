@@ -1,5 +1,7 @@
 # buildMyML
 
+![PyPI](https://img.shields.io/pypi/v/buildmyml.svg)
+[![PyPI Downloads](https://static.pepy.tech/badge/buildmyml)](https://pepy.tech/projects/buildmyml)
 [![Tests](https://github.com/changyy/py-buildMyML/actions/workflows/ci.yml/badge.svg)](https://github.com/changyy/py-buildMyML/actions/workflows/ci.yml)
 
 Transparent, step-by-step machine learning on your own table. Give it a CSV or TSV, pick the output column(s) and
@@ -13,6 +15,13 @@ It runs on a Mac (CPU or Apple GPU) or any machine with PyTorch. Reports are in 
 design notes (also in Chinese) are in [docs/DESIGN.md](docs/DESIGN.md).
 
 > **Status: v1 (tabular data), pre-release.** Image columns (v2) and counting in aerial images (v3) are planned.
+
+## Installation
+
+```bash
+pip install buildMyML        # or: uv tool install buildMyML
+buildmyml doctor             # python / torch / cpu | mps | cuda check
+```
 
 ## Try it: Titanic survival
 
