@@ -22,7 +22,7 @@ def test_device_info_first_line_names_the_package():
 
 def test_help_lists_every_command():
     text = build_parser().format_help()
-    for cmd in ["doctor", "inspect", "run", "predict", "report", "bench"]:
+    for cmd in ["doctor", "inspect", "run", "guess", "predict", "report", "bench"]:
         assert cmd in text
 
 

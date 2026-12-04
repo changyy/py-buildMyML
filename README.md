@@ -58,8 +58,58 @@ buildmyml run titanic3.csv --target survived --type pclass:category \
     --feature "family = sibsp + parch + 1"
 ```
 
-Each step prints why it was tried and what came out; the run folder keeps `events.jsonl` (every number) and
-`report.md`.
+Each step prints why it was tried and what came out; the run folder keeps `events.jsonl` (every number),
+`report.md`, and the chosen model in `model/` (the best 5-fold mean; the simpler one when within 0.5 points).
+
+## Use the trained model
+
+`model/` holds the weights and a `recipe.json` with everything needed to turn a raw row into the model's numbers —
+column types, the expressions, and the statistics taken from the training rows. New rows go through the same steps;
+nothing is re-fitted on them.
+
+```bash
+buildmyml predict runs/titanic new_passengers.csv          # → new_passengers_predicted.csv
+buildmyml predict runs/titanic --explain \
+    --row "pclass=3, sex=female, age=8, name=Doe, Miss. Jane" --row "pclass=1, sex=male, age=40, fare=80"
+```
+
+```
+[模型] runs/titanic：線性模型（val 80.5%，buildMyML 1.20261205.1010405）
+  ⚠ 沒有欄位 sibsp, parch, embarked：全部當缺值（用訓練時的補值方式）
+| pclass | sex | age | fare | name | → survived | 機率（1） |
+|---|---|---|---|---|---|---|
+| 3 | female | 8 |  | Doe, Miss. Jane | 1 | 0.7519 |
+| 1 | male | 40 | 80 |  | 0 | 0.3741 |
+
+第 1 列：起點 -2.43　sex=female +3.01　age +0.47　title=Miss -0.23　family +0.18　sibsp +0.13　fare -0.04　parch +0.01
+```
+
+Missing columns are filled the way training filled them; categories never seen in training are reported. If the file
+also has the answer column, `predict` scores it — and warns when it is the training file itself (that score is
+inflated: the model has seen most of those rows).
+
+From Python:
+
+```python
+import buildmyml
+model = buildmyml.load("runs/titanic")
+results, notes, _ = model.predict([{"pclass": 3, "sex": "female", "age": 8}])
+# results → [{'survived': '1', 'survived_prob': 0.7914}]
+```
+
+### As an API, or a tool for AI assistants
+
+```bash
+buildmyml serve runs/titanic --port 8000          # HTTP JSON API on localhost (no authentication)
+curl -s localhost:8000/models/titanic/predict -d '{"rows": [{"pclass": 3, "sex": "female", "age": 8}]}'
+# {"model": "titanic", "results": [{"survived": "1", "survived_prob": 0.7914}], "notes": [...]}
+
+claude mcp add buildmyml -- buildmyml mcp "$PWD/runs/titanic"   # MCP (stdio): list_models / describe_model / predict
+buildmyml skill install                                          # Claude Code skill: the learning workflow
+```
+
+`GET /models` lists the loaded models, `GET /models/<name>` describes the inputs (types, known category values,
+computed columns) and outputs; several run folders can be served at once. Only the Python standard library is used.
 
 ## Commands
 
@@ -67,7 +117,10 @@ Each step prints why it was tried and what came out; the run folder keeps `event
 |---|---|
 | `inspect FILE [--target COL]` | column types with reasons, missing values, examples; with a target, single-column rules and leakage checks |
 | `run FILE --target COL [...]` | baseline → rules → linear → MLP, with diagnoses; results in `runs/<name>/` |
-| `predict NAME` | write your predictions first (time-stamped); `run --name NAME` then compares them with the results |
+| `guess NAME` | write your predictions first (time-stamped); `run --name NAME` then compares them with the results |
+| `predict RUN FILE` / `--row` | use a trained model on new rows; `--explain` for a linear model's per-column push |
+| `serve RUN...` / `mcp RUN...` | the model as an HTTP JSON API / an MCP server for AI assistants |
+| `skill install [--user]` | the build-my-ml Claude Code skill |
 | `report runs/<name>` | markdown report from a run, real numbers only |
 | `bench` | the same model on cpu / mps / cuda: rows per second |
 | `doctor` | python / torch / device |
@@ -84,7 +137,7 @@ functions `log sqrt abs round min max clip bin extract contains len lower upper 
 
 | Version | Adds | Checked against |
 |---|---|---|
-| v1 | CSV/TSV, type guessing, column expressions, multiple outputs, model ladder, diagnoses, parameter sweeps, reports; CPU / MPS | Titanic survival: with the same split and the same ten features built by expressions, it reproduces a hand-written PyTorch experiment (validation: logistic regression 76.7%, MLP-16 80.2%) |
+| v1 | CSV/TSV, type guessing, column expressions, multiple outputs, model ladder, diagnoses, parameter sweeps, reports; CPU / MPS; saved models with `predict`, `serve` (HTTP), `mcp`, Claude Code skill (1.1) | Titanic survival: with the same split and the same ten features built by expressions, it reproduces a hand-written PyTorch experiment (validation: logistic regression 76.7%, MLP-16 80.2%) |
 | v2 | image-path columns (CNN), multi-character outputs, `colab run --gpu L4 / A100` | self-generated CAPTCHAs |
 | v3 | tiling large images, point annotations, density-map counting | counting animals in public aerial imagery |
 

@@ -10,6 +10,7 @@ LEAK_ACC = 0.95        # 單一欄位規則的 val 正確率到這裡：懷疑�
 PURE_MIN_FRAC = 0.05   # 「有值的列全部同一類」至少要佔 train 的 5% 才算
 OVERFIT_GAP = 0.10     # train − val 超過 10 個百分點
 CV_MAX_ROWS = 5000     # 資料少於這個列數才跑 5-fold
+SIMPLER_WITHIN = 0.005  # 分數差不到 0.5 個百分點：選比較簡單的模型
 MODELS = {  # 名稱: (隱藏層, 學習率, 步數)
     "線性模型": ((), 0.05, 1000),
     "MLP 16": ((16,), 0.01, 1000),
@@ -344,8 +345,9 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
                   else "已從輸入排除（真的要用：--keep " + name + "）" if name in inputs
                   else "它不在輸入裡，不影響後面的模型"))
     rep.event("leaks", columns=[n for n, _ in leaks])
+    outcome = {"steps": results, "chosen": None}
     if ladder == "rules":
-        return results
+        return outcome
     dropped = [n for n, _ in leaks if n in inputs and n not in keep]
     inputs = [c for c in inputs if c not in dropped]
 
@@ -362,9 +364,10 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
         rep.say(f"{e.name}（{e.type}）：{'；'.join(e.notes)}", 1)
     rep.event("features", columns=list(inputs), width=int(X.shape[1]), names=fnames,
               notes={e.name: e.notes for e in encs})
+    outcome.update(encs=encs, inputs=list(inputs))
     if X.shape[1] == 0:
         rep.say("沒有可用的輸入欄位，停在規則這一步")
-        return results
+        return outcome
 
     # 2–4. 神經網路
     plan = ["線性模型", "MLP 16"] + (["MLP 512×2"] if ladder == "all" else [])
@@ -372,6 +375,7 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
             "MLP 16": "加一層 16 個單元的隱藏層：能學欄位之間的組合（例如「A 而且 B」）",
             "MLP 512×2": "兩層各 512 個單元，參數多很多：看看更大的模型會不會更好，還是開始背答案"}
     prev = None
+    trained = []
     i = 0
     while i < len(plan):
         name = plan[i]
@@ -430,11 +434,29 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
                 why = "比線性模型沒有明顯更好" if gain <= 0.01 else "已經過擬合"
                 rep.say(f"→ 停在這裡：{why}，更大的模型只會更快背答案（要試：--ladder all）", 1)
         prev = (name, r_va)
+        trained.append({"name": name, "model": model, "hidden": hidden, "val": r_va, "cv": cv_res and cv_res[0]})
         i += 1
 
     if sweep:
         run_sweep(X, targets, tr, va, rep, device, sweep, higher)
-    return results
+    outcome["chosen"] = choose(trained, higher, rep)
+    return outcome
+
+
+def choose(trained, higher, rep):
+    """存哪一個：5-fold 平均（沒跑就看 val）最好的；差不到 0.5 個百分點時選比較簡單的（比較前面的）。"""
+    scored = [m for m in trained if (m["cv"] if m["cv"] is not None else m["val"]) is not None]
+    if not scored:
+        return None
+    key = lambda m: m["cv"] if m["cv"] is not None else m["val"]
+    best = max(scored, key=key) if higher else min(scored, key=key)
+    tol = SIMPLER_WITHIN if higher else 0.005 * abs(key(best))
+    pick = next(m for m in scored if abs(key(m) - key(best)) <= tol)
+    basis = "5-fold 平均" if pick["cv"] is not None else "val"
+    why = f"{basis}最好" if pick is best else f"跟最好的「{best['name']}」差不到 {SIMPLER_WITHIN:.1%}，選比較簡單的"
+    rep.say(f"\n[選定] {pick['name']}：{why}（{basis} {fmt(key(pick), higher)}）")
+    rep.event("chosen", name=pick["name"], basis=basis, score=key(pick), why=why)
+    return {**pick, "why": why}
 
 
 def run_sweep(X, targets, tr, va, rep, device, sweep, higher):

@@ -90,7 +90,7 @@ def test_two_targets_get_one_head_each(table, tmp_path, capsys):
 
 def test_predictions_are_compared(table, tmp_path, capsys):
     runs = str(tmp_path / "runs")
-    main(["predict", "p", "--runs", runs])
+    main(["guess", "p", "--runs", runs])
     path = os.path.join(runs, "p", "predictions.md")
     text = open(path, encoding="utf-8").read().replace("| 基準線 | |", "| 基準線 | 0–100% |")
     open(path, "w", encoding="utf-8").write(text)

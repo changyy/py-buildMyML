@@ -177,7 +177,7 @@ def pick_device(a, n_rows, width, rep):
 def cmd_run(a):
     from .data import Target, split, split_list
     from .ladder import run_ladder
-    from .predict import compare_predictions
+    from .guess import compare_predictions
     from .report import Reporter, markdown_report, now
     if not a.target:
         fail("要用 --target 指定輸出欄位")
@@ -204,16 +204,48 @@ def cmd_run(a):
     cv = info["rows"] < 5000 if a.cv == "auto" else a.cv == "on"
     if cv:
         rep.say("資料少於 5,000 列：每個模型另外跑 5-fold 交叉驗證（val 換 5 種切法，報平均和範圍）", 1)
-    run_ladder(cols, inputs, targets, tr, va, rep, device=device, ladder=a.ladder,
-               sweep=parse_sweep(a.sweep), cv=cv, keep=set(split_list(a.keep)))
+    out = run_ladder(cols, inputs, targets, tr, va, rep, device=device, ladder=a.ladder,
+                     sweep=parse_sweep(a.sweep), cv=cv, keep=set(split_list(a.keep)))
+    if out["chosen"]:
+        save_model(a, run_dir, out, cols, tnames, targets, info, len(tr), rep)
     if had_predictions:
         compare_predictions(run_dir, rep)
     rep.close()
     markdown_report(run_dir)
-    rep.say(f"\n結果：{run_dir}/（events.jsonl、report.md）")
+    saved = "、model/" if out["chosen"] else ""
+    rep.say(f"\n結果：{run_dir}/（events.jsonl、report.md{saved}）")
 
 
-# ---------- report / predict / bench ----------
+def save_model(a, run_dir, out, cols, tnames, targets, info, n_train, rep):
+    from . import expr
+    from .model import save
+    feats = {}
+    for spec in a.feature or []:
+        name, _, src, names = expr.parse(spec)
+        feats[name] = (src, names)
+    needs, todo = set(), list(out["inputs"])
+    while todo:  # 運算式可以用到別的運算式欄位：一路追到原始欄位
+        c = todo.pop()
+        if c in feats:
+            todo += [n for n in feats[c][1] if n not in needs]
+        needs.add(c)
+    ch = out["chosen"]
+    order = [c for c in out["inputs"] if c not in feats] + sorted(n for n in needs if n not in feats)
+    needs_list = list(dict.fromkeys(order))   # 原始欄位，照輸入的順序（範例和 API 說明都用這個順序）
+    extra = {"features": {k: v[0] for k, v in feats.items()},
+             "types": {c.name: c.type for c in cols.values() if c.name not in tnames},
+             "source_columns": [c.name for c in cols.values() if not c.derived_from],
+             "needs": needs_list, "sep": a.sep,
+             "val": ch["val"], "cv": ch["cv"], "train_rows": n_train, "why": ch["why"]}
+    d = save(run_dir, ch["model"], ch["name"], ch["hidden"], out["encs"], targets, out["inputs"], info, extra)
+    rep.event("model_saved", path=d, name=ch["name"])
+    rep.say(f"[模型] 存在 {d}/：{ch['name']}，用 train 的 {n_train:,} 列練的（val 分數就是它的成績）", 1)
+    rep.say("model.pt 是權重；recipe.json 記下怎麼把一列原始資料變成模型的數字（型態、運算式、train 的平均和類別）", 2)
+    ex = ", ".join(f"{c}=…" for c in needs_list[:3])
+    rep.say(f"用法：buildmyml predict {run_dir} 新資料.csv　或　buildmyml predict {run_dir} --row '{ex}'", 2)
+
+
+# ---------- report / guess / predict / bench ----------
 
 def cmd_report(a):
     from .report import markdown_report
@@ -222,10 +254,119 @@ def cmd_report(a):
     print(markdown_report(a.run))
 
 
-def cmd_predict(a):
-    from .predict import write_template
+def cmd_guess(a):
+    from .guess import write_template
     path = write_template(os.path.join(a.runs, a.name))
     print(f"在 {path} 寫下預測，再用同一個名字跑：buildmyml run <檔案> --target … --name {a.name}")
+
+
+def cmd_predict(a):
+    import json
+    from .model import Model, parse_row
+    from .report import pct, table
+    from .table import read_table
+    try:
+        m = Model(a.run)
+    except (FileNotFoundError, ValueError) as e:
+        fail(str(e))
+    if bool(a.file) == bool(a.row):
+        fail("給一個 CSV / TSV 檔，或用 --row '欄位=值, 欄位=值'（可重複），兩者選一")
+    if a.row:
+        try:
+            rows = [parse_row(r) for r in a.row]
+        except ValueError as e:
+            fail(str(e))
+        header = list(dict.fromkeys(k for r in rows for k in r))
+    else:
+        try:
+            cols = read_table(a.file, a.sep or m.recipe.get("sep"))
+        except OSError as e:
+            fail(str(e))
+        header = list(cols)
+        n = len(next(iter(cols.values())).values) if cols else 0
+        rows = [{c: cols[c].values[i] for c in cols} for i in range(n)]
+    try:
+        results, notes, pcols = m.predict(rows, explain=a.explain)
+    except Exception as e:  # noqa: BLE001 - 運算式或欄位問題：講清楚是哪裡
+        fail(f"預測失敗：{e}")
+    if a.json:
+        print(json.dumps({"model": m.recipe["model"], "notes": notes, "results": results}, ensure_ascii=False, indent=1))
+        return
+    r = m.recipe
+    print(f"[模型] {a.run}：{r['model']}（val {pct(r['val']) if r['targets'][0]['kind'] == 'classify' else r['val']}，"
+          f"buildMyML {r['buildmyml']}）")
+    for note in notes:
+        print(f"  ⚠ {note}")
+    outs = [k for k in results[0] if not k.startswith("_")] if results else []
+    shown = [c for c in r["needs"] if c in header][:6]
+    def label(k):
+        if k.endswith("_prob"):
+            t = next(t for t in m.targets if t.name == k[:-5])
+            return f"機率（{t.classes[1]}）" if t.width == 1 else "機率"
+        return f"→ {k}"
+    print(table(shown + [label(k) for k in outs], [[row.get(c, "") or "" for c in shown] + [res[k] for k in outs]
+                               for row, res in list(zip(rows, results))[:a.show]]))
+    if len(rows) > a.show:
+        print(f"（只印前 {a.show} 列，共 {len(rows):,} 列）")
+    if a.explain:
+        for i, res in enumerate(results[:a.show]):
+            why = res.get("_explain")
+            if why is None:
+                print("\n--explain 只支援單一輸出的線性模型（權重能直接讀）"); break
+            parts = "　".join(f"{n} {c:+.2f}" for n, c in why["parts"][:8])
+            print(f"\n第 {i + 1} 列：起點 {why['bias']:+.2f}　{parts}")
+            print("  （正 = 往「" + str(m.targets[0].classes[1] if m.targets[0].kind == "classify" else "比較大") +
+                  "」推；加總後經過 sigmoid 就是機率）" if m.targets[0].kind == "classify" else "")
+    same = False
+    if a.file:
+        from .table import sha256_file
+        same = sha256_file(a.file) == r["trained_on"]["sha256"]
+    for name, (metric, val, cnt) in m.score(pcols, results).items():
+        shown_v = pct(val) if metric == "正確率" else f"{val:.4g}"
+        print(f"\n這份資料也有答案「{name}」：{metric} {shown_v}（{cnt:,} 列）")
+        if same:
+            print(f"  ⚠ 這就是訓練用的那個檔案：其中 {r['train_rows']:,} 列模型練過（等於看過答案），這個分數會偏高；"
+                  "模型真正的成績是 run 報告裡的 val")
+    if a.file:
+        dest = a.out or os.path.splitext(os.path.basename(a.file))[0] + "_predicted.csv"
+        import csv
+        with open(dest, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(header + [f"predicted_{k}" for k in outs])
+            for row, res in zip(rows, results):
+                w.writerow([row.get(c) or "" for c in header] + [res[k] for k in outs])
+        print(f"\n全部結果：{dest}")
+
+
+def _registry(runs):
+    from .serve import Registry
+    try:
+        return Registry(runs)
+    except (FileNotFoundError, ValueError) as e:
+        fail(str(e))
+
+
+def cmd_serve(a):
+    from .serve import serve_http
+    serve_http(_registry(a.runs), a.host, a.port)
+
+
+def cmd_mcp(a):
+    from .serve import serve_mcp
+    serve_mcp(_registry(a.runs))
+
+
+def cmd_skill(a):
+    import shutil
+    from pathlib import Path
+    src = Path(__file__).parent / "skill" / "build-my-ml" / "SKILL.md"
+    root = Path.home() if a.user else Path(a.dir).resolve()
+    dst = root / ".claude" / "skills" / "build-my-ml" / "SKILL.md"
+    if dst.exists() and not a.force:
+        fail(f"{dst} 已經存在（覆寫：--force）")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    print(f"installed {dst}")
 
 
 def cmd_bench(a):
@@ -265,10 +406,38 @@ def build_parser():
     sp.add_argument("--runs", default="runs", help="結果放在哪個資料夾")
     sp.set_defaults(func=cmd_run)
 
-    sp = sub.add_parser("predict", help="write your predictions before a run; the report compares them with the results")
+    sp = sub.add_parser("guess", help="write down your guesses before a run; the run compares them with the results")
     sp.add_argument("name", help="之後 run --name 用的名字")
     sp.add_argument("--runs", default="runs")
+    sp.set_defaults(func=cmd_guess)
+
+    sp = sub.add_parser("predict", help="use a trained model (runs/<name>) on new rows: a CSV/TSV or --row")
+    sp.add_argument("run", help="runs/<名稱>（run 存下的 model/）")
+    sp.add_argument("file", nargs="?", help="新資料 CSV / TSV（欄位名稱跟訓練時一樣；答案欄可有可無）")
+    sp.add_argument("--row", action="append", help="直接打一列：'sex=female, age=8, pclass=3'（可重複）")
+    sp.add_argument("--sep", default=None)
+    sp.add_argument("-o", "--out", default=None, help="結果 CSV（預設 <檔名>_predicted.csv）")
+    sp.add_argument("--explain", action="store_true", help="線性模型：每個欄位把這一列往哪邊推了多少")
+    sp.add_argument("--show", type=int, default=10, help="印出前幾列")
+    sp.add_argument("--json", action="store_true", help="輸出 JSON（給程式用）")
     sp.set_defaults(func=cmd_predict)
+
+    sp = sub.add_parser("serve", help="HTTP JSON API for trained models: POST /models/<name>/predict")
+    sp.add_argument("runs", nargs="+", help="一或多個 runs/<名稱>")
+    sp.add_argument("--host", default="127.0.0.1", help="預設只給本機用（沒有驗證）")
+    sp.add_argument("--port", type=int, default=8000)
+    sp.set_defaults(func=cmd_serve)
+
+    sp = sub.add_parser("mcp", help="MCP server (stdio) for AI assistants: list_models / describe_model / predict")
+    sp.add_argument("runs", nargs="+", help="一或多個 runs/<名稱>")
+    sp.set_defaults(func=cmd_mcp)
+
+    sp = sub.add_parser("skill", help="install the build-my-ml Claude Code skill")
+    sp.add_argument("action", choices=["install"])
+    sp.add_argument("--dir", default=".", help="專案資料夾（預設 .）→ <dir>/.claude/skills/")
+    sp.add_argument("--user", action="store_true", help="裝到 ~/.claude/skills/")
+    sp.add_argument("--force", action="store_true")
+    sp.set_defaults(func=cmd_skill)
 
     sp = sub.add_parser("report", help="markdown report of a run, real numbers only")
     sp.add_argument("run", help="runs/<名稱>")

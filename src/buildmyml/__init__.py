@@ -1,7 +1,13 @@
 """buildMyML: transparent, step-by-step machine learning on your own table — every step reports what it did and why."""
 from ._version import __version__
 
-__all__ = ["__version__", "cap_mps_memory"]
+__all__ = ["__version__", "cap_mps_memory", "load"]
+
+
+def load(run_dir):
+    """A model saved by `buildmyml run`: `buildmyml.load("runs/titanic").predict([{"sex": "female", "age": 8}])`."""
+    from .model import Model
+    return Model(run_dir)
 
 
 def cap_mps_memory():

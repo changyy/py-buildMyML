@@ -56,12 +56,18 @@ def row_values(cols, n):
 
 def load(path, sep=None, types=None, derived=()):
     """讀檔 → (cols, info)。derived = ['名稱 = 運算式', ...]，依序算出新欄位（後面的可以用前面的）。"""
-    types = types or {}
     cols = read_table(path, sep)
     n = len(next(iter(cols.values())).values) if cols else 0
     if n == 0:
         raise DataError(f"{path}：沒有資料列")
     sha = sha256_file(path)
+    prepare_columns(cols, n, types, derived)
+    return cols, {"file": path, "rows": n, "sha256": sha, "known": lookup(sha)}
+
+
+def prepare_columns(cols, n, types=None, derived=()):
+    """判斷型態（types 可以指定）、依序算出運算式欄位。訓練和之後拿模型預測新資料都走這一段。"""
+    types = types or {}
     for c in cols.values():
         infer(c, n, types.get(c.name))
     for spec in derived:
@@ -78,7 +84,7 @@ def load(path, sep=None, types=None, derived=()):
     unknown = sorted(set(types) - set(cols))
     if unknown:
         raise DataError(f"--type 指定了不存在的欄位：{', '.join(unknown)}")
-    return cols, {"file": path, "rows": n, "sha256": sha, "known": lookup(sha)}
+    return cols
 
 
 class Encoder:
@@ -129,6 +135,37 @@ class Encoder:
         else:
             raise DataError(f"{self.name} 是 {self.type}，不能直接當輸入")
 
+    STATE = {"number": ("median", "flag", "mean", "std"), "category": ("ref", "levels", "other"),
+             "boolean": ("ref", "levels", "other"), "date": ("median", "mean", "std")}
+
+    def state(self):
+        """訓練時決定的一切（中位數、平均、類別……），存進 recipe.json；之後新資料照同樣的方式轉換。"""
+        st = {"name": self.name, "type": self.type, "names": self.names, "notes": self.notes}
+        for k in self.STATE[self.type]:
+            v = getattr(self, k)
+            st[k] = v.tolist() if isinstance(v, np.ndarray) else v
+        return st
+
+    @classmethod
+    def from_state(cls, st):
+        e = cls.__new__(cls)
+        e.col, e.name, e.type, e.names, e.notes = None, st["name"], st["type"], st["names"], st.get("notes", [])
+        for k in cls.STATE[e.type]:
+            v = st[k]
+            setattr(e, k, np.array(v, dtype=np.float64) if e.type == "date" else v)
+        return e
+
+    def unseen(self, col):
+        """新資料裡 train 沒出現過的類別：{值: 次數}（會當成「其他」或基準）。"""
+        if self.type not in ("category", "boolean"):
+            return {}
+        known = set(self.levels) | {self.ref}
+        out = {}
+        for v in col.values:
+            if v is not None and v not in known:
+                out[v] = out.get(v, 0) + 1
+        return out
+
     @staticmethod
     def _date_parts(v):
         import datetime as dt
@@ -141,8 +178,8 @@ class Encoder:
             return (np.nan, np.nan, np.nan)
         return (d.year, d.month, d.weekday())
 
-    def transform(self):
-        c = self.col
+    def transform(self, col=None):
+        c = self.col if col is None else col
         if self.type == "number":
             x = np.array([np.nan if v is None else v for v in c.floats()], dtype=np.float64)
             out = [(np.where(np.isnan(x), self.median, x) - self.mean) / self.std]
@@ -193,6 +230,31 @@ class Target:
             self.width = 1
         else:
             raise DataError(f"輸出欄位 {self.name} 是 {col.type}：要是類別、布林或數字（可以用 --type 或運算式轉換）")
+
+    def state(self):
+        st = {"name": self.name, "kind": self.kind, "width": self.width}
+        if self.kind == "classify":
+            st["classes"] = self.classes
+        else:
+            st["mean"], st["std"] = self.mean, self.std
+        return st
+
+    @classmethod
+    def from_state(cls, st):
+        t = cls.__new__(cls)
+        t.col, t.name, t.kind, t.width = None, st["name"], st["kind"], st["width"]
+        if t.kind == "classify":
+            t.classes = st["classes"]
+        else:
+            t.mean, t.std = st["mean"], st["std"]
+        return t
+
+    def encode(self, col):
+        """新資料裡如果也有答案：轉成跟訓練時一樣的編號 / 數字，用來打分數。"""
+        if self.kind == "classify":
+            m = {k: j for j, k in enumerate(self.classes)}
+            return np.array([m.get(v, -1) if v is not None else -1 for v in col.values], dtype=np.int64)
+        return np.array([np.nan if v is None else v for v in col.floats()], dtype=np.float64)
 
     def valid(self):
         return self.y >= 0 if self.kind == "classify" else ~np.isnan(self.y)

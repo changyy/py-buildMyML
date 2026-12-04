@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.20261205.1010405
+
+- `run` saves the chosen model in `runs/<name>/model/` (`model.pt` + `recipe.json`: column types, expressions, train
+  statistics, outputs). Chosen = best 5-fold mean (or val); within 0.5 points the simpler model wins.
+- `predict RUN FILE` / `predict RUN --row "col=value, ..."`: use a trained model on new rows, the same transforms with
+  train's statistics; missing columns and unseen categories are reported; scores the file when it has the answer
+  (and warns when it is the training file); `--explain` for a linear model; `--json`.
+- Python: `buildmyml.load(run_dir).predict(rows)`.
+- `serve`: HTTP JSON API (`GET /models`, `GET /models/<name>`, `POST /models/<name>/predict`), localhost by default.
+- `mcp`: MCP server over stdio with `list_models`, `describe_model`, `predict`.
+- `skill install [--user]`: the build-my-ml Claude Code skill.
+- **Renamed**: writing predictions before a run is now `guess NAME` (was `predict NAME`); `predict` uses a model.
+
 ## 1.20261204.1212513
 
 - v1 (tabular): `inspect`, `run`, `predict`, `report`, `bench`.

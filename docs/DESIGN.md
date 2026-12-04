@@ -28,7 +28,12 @@ buildmyml run titanic3.csv --target survived \
 buildmyml run data.tsv --target "a, b"               # 多個輸出：每個輸出一個頭
 buildmyml run ... --sweep "lr=1e-3,3e-4 hidden=16,64"   # 參數組合，每組都回報
 buildmyml run ... --budget 10m --device auto         # 時間預算；device = cpu | mps | cuda | auto（先量速度再選）
-buildmyml predict runs/<run>                         # 跑之前寫預測（存檔附時間），跑完自動對照
+buildmyml guess <名稱>                               # 跑之前寫預測（存檔附時間），run --name <名稱> 跑完自動對照
+buildmyml predict runs/<run> 新資料.csv               # 用練好的模型：每列加上預測與機率；新資料有答案就順便打分數
+buildmyml predict runs/<run> --row 'sex=female, age=8' --explain   # 打一列；線性模型列出每個欄位推了多少
+buildmyml serve runs/<run> [runs/<run2> ...]         # HTTP JSON API：POST /models/<名稱>/predict
+buildmyml mcp runs/<run> [...]                       # MCP server（stdio），給 AI 助理呼叫
+buildmyml skill install [--user]                     # Claude Code skill
 buildmyml report runs/<run>                          # markdown 報告：只用這次執行的數字
 buildmyml bench                                      # 同一個模型在 CPU / MPS / CUDA 的速度
 ```
@@ -123,8 +128,21 @@ runs/<run>/
   events.jsonl     每一步一行：時間、步驟、設定、數字、診斷（報告和比較都從這裡來）
   report.md        給人看的報告
   predictions.md   跑之前的預測（若有），以及實測對照
-  data.json        資料指紋（sha256）、欄位型態與轉換紀錄、切分 seed
+  model/
+    model.pt       選定模型的權重（5-fold 平均最好的；差不到 0.5 個百分點選比較簡單的）
+    recipe.json    把一列原始資料變成模型輸入的全部資訊：欄位型態、運算式、train 的中位數 / 平均 / 標準差 / 類別、輸出
 ```
+
+### 練好的模型怎麼用（1.1 起）
+
+* 存的是用 train 那 80% 練的模型，報告裡的 val 就是它的成績。不另外用全部資料重練：重練的模型沒有沒看過的資料可以驗證
+* 新資料照 recipe 走同一套轉換，用的是 train 的統計量，**不會**用新資料重新算平均或類別
+  - 缺欄位：當成缺值，用訓練時的補值方式，並列出缺了哪些
+  - train 沒出現過的類別：併到「其他」（有的話）或基準類別，並回報
+* 新資料有答案欄就打分數；如果就是訓練用的那個檔案（sha256 相同），提醒分數偏高
+* `--explain`：單一輸出的線性模型，列出每個輸入數字 × 權重，加上起點就是 logit
+* 對外：`serve`（HTTP，預設只聽 127.0.0.1，沒有驗證）、`mcp`（stdio，工具 list_models / describe_model / predict），
+  都只用 Python 標準函式庫；v2 的影像模型沿用同一個 recipe 格式（輸入是圖片）
 
 ## 版本規劃
 
