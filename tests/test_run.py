@@ -1,0 +1,111 @@
+"""End to end on small synthetic tables (CPU, a few seconds each)."""
+import json
+import os
+
+import numpy as np
+import pytest
+
+from buildmyml.cli import main
+from buildmyml.data import Encoder, split
+from buildmyml.table import Column, infer
+
+
+def write_csv(path, header, rows):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(",".join(header) + "\n")
+        for r in rows:
+            f.write(",".join("" if v is None else str(v) for v in r) + "\n")
+
+
+@pytest.fixture
+def table(tmp_path):
+    """y depends on x1 and grp; `after` is recorded after the fact (perfect leak)."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for i in range(300):
+        x1 = rng.normal()
+        grp = rng.choice(["a", "b", "c"])
+        y = int(x1 + (grp == "a") * 1.5 + rng.normal() * 0.3 > 0.5)
+        age = None if i % 10 == 0 else round(rng.uniform(1, 80))
+        rows.append([i, round(x1, 3), grp, age, y, y, round(x1 * 2 + 1, 3)])
+    p = tmp_path / "t.csv"
+    write_csv(p, ["row_id", "x1", "grp", "age", "y", "after", "z"], rows)
+    return str(p)
+
+
+def events(run_dir):
+    with open(os.path.join(run_dir, "events.jsonl"), encoding="utf-8") as f:
+        return [json.loads(line) for line in f]
+
+
+def test_split_is_reproducible_80_20():
+    tr, va = split(1309)
+    assert len(tr) == 1047 and len(va) == 262
+    tr2, _ = split(1309)
+    assert (tr == tr2).all()
+
+
+def test_encoder_uses_train_statistics_only():
+    c = infer(Column("v", ["1", "2", "3", None, "100"]), 5)
+    e = Encoder(c, np.array([0, 1, 2]))
+    assert e.median == 2.0 and e.flag is False  # the missing row is not in train
+    X = e.transform()
+    assert X.shape == (5, 1) and abs(X[:3, 0].mean()) < 1e-9
+
+
+def test_boolean_encodes_yes_as_one():
+    c = infer(Column("b", ["1", "1", "1", "0"]), 4)
+    e = Encoder(c, np.arange(4))
+    assert e.names == ["b=1"] and e.transform()[:, 0].tolist() == [1, 1, 1, 0]
+
+
+def test_run_reports_every_step_and_drops_a_leak(table, tmp_path, capsys):
+    main(["run", table, "--target", "y", "--cv", "off", "--runs", str(tmp_path / "runs"), "--name", "r"])
+    out = capsys.readouterr().out
+    assert "[0] 基準線" in out and "[1] 單一欄位規則" in out and "線性模型" in out
+    assert "可能是資料洩漏：after" in out
+    ev = events(tmp_path / "runs" / "r")
+    feats = next(e for e in ev if e["kind"] == "features")
+    assert "after" not in feats["columns"] and "row_id" not in feats["columns"]
+    steps = {e["name"]: e for e in ev if e["kind"] == "step"}
+    assert steps["線性模型"]["val"] > steps["基準線"]["val"] + 0.1
+    assert os.path.exists(tmp_path / "runs" / "r" / "report.md")
+
+
+def test_computed_feature_and_regression_target(table, tmp_path, capsys):
+    main(["run", table, "--target", "z", "--features", "grp", "--feature", "x1sq = x1 * x1 + x1",
+          "--cv", "off", "--runs", str(tmp_path / "runs"), "--name", "reg"])
+    out = capsys.readouterr().out
+    assert "回歸" in out and "MAE" in out and "x1sq" in out
+    steps = [e for e in events(tmp_path / "runs" / "reg") if e["kind"] == "step"]
+    assert steps[-1]["val"] < steps[0]["val"]  # MAE lower than guessing the mean
+
+
+def test_two_targets_get_one_head_each(table, tmp_path, capsys):
+    main(["run", table, "--target", "y, grp", "--drop", "after", "--cv", "off",
+          "--runs", str(tmp_path / "runs"), "--name", "multi"])
+    out = capsys.readouterr().out
+    assert "y：train" in out and "grp：train" in out and "四個都對" in out
+
+
+def test_predictions_are_compared(table, tmp_path, capsys):
+    runs = str(tmp_path / "runs")
+    main(["predict", "p", "--runs", runs])
+    path = os.path.join(runs, "p", "predictions.md")
+    text = open(path, encoding="utf-8").read().replace("| 基準線 | |", "| 基準線 | 0–100% |")
+    open(path, "w", encoding="utf-8").write(text)
+    main(["run", table, "--target", "y", "--cv", "off", "--runs", runs, "--name", "p"])
+    out = capsys.readouterr().out
+    assert "[預測 vs 實測]" in out and "✔" in out
+
+
+def test_inspect_with_target_checks_leaks_without_training(table, capsys):
+    main(["inspect", table, "--target", "y"])
+    out = capsys.readouterr().out
+    assert "可能是資料洩漏：after" in out and "線性模型" not in out
+
+
+def test_bad_column_names_fail_clearly(table, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        main(["run", table, "--target", "nope", "--runs", str(tmp_path / "runs")])
+    assert e.value.code == 2

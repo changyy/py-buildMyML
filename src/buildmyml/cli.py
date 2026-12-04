@@ -1,17 +1,14 @@
 """buildmyml command line. Design: docs/DESIGN.md."""
 import argparse
+import datetime as _dt
+import os
 import platform
+import shlex
 import sys
 
 from ._version import __version__
 
-PLANNED = {  # command: (help, version it arrives in)
-    "inspect": ("look at a CSV/TSV: type guess per column with reasons, missing values, leakage warnings", "v1"),
-    "run": ("baseline → rules → linear → MLP on your columns, reporting every step", "v1"),
-    "predict": ("write your predictions before a run; the report compares them with the results", "v1"),
-    "report": ("markdown report of a run, real numbers only", "v1"),
-    "bench": ("the same model on cpu / mps / cuda: rows per second", "v1"),
-}
+PLANNED = {}  # command: (help, version it arrives in) — every v1 command is implemented
 
 
 def device_info():
@@ -41,11 +38,199 @@ def cmd_doctor(a):
     print("\n".join(device_info()))
 
 
-def cmd_planned(a):
-    help_, version = PLANNED[a.cmd]
-    print(f"buildmyml {a.cmd}: not implemented yet (planned for {version}): {help_}.\n"
-          f"Design: https://github.com/changyy/py-buildMyML/blob/main/docs/DESIGN.md", file=sys.stderr)
+def fail(msg):
+    print(f"buildmyml: {msg}", file=sys.stderr)
     sys.exit(2)
+
+
+# ---------- 共用：讀資料、決定輸入與輸出 ----------
+
+def target_specs(specs):
+    """--target 'a, b' → ['a', 'b']；含 = 的是一個運算式，整段保留。"""
+    out = []
+    for s in specs or []:
+        out += [s.strip()] if "=" in s else [x.strip() for x in s.split(",") if x.strip()]
+    return out
+
+
+def prepare(a, rep):
+    from . import data
+    from .report import table
+    tspecs = target_specs(getattr(a, "target", None))
+    derived_t = [s for s in tspecs if "=" in s]
+    derived_f = list(getattr(a, "feature", None) or [])
+    try:
+        types = data.parse_types(a.type)
+        cols, info = data.load(a.file, a.sep, types, derived_f + derived_t)
+    except (data.DataError, OSError) as e:
+        fail(str(e))
+    tnames = [s.split("=", 1)[0].strip() if "=" in s else s for s in tspecs]
+    for t in tnames:
+        if t not in cols:
+            fail(f"沒有輸出欄位 {t}（有：{', '.join(cols)}）")
+    known = info["known"]
+    rep.event("data", file=os.path.basename(a.file), rows=info["rows"], sha256=info["sha256"],
+              known=known and known["name"],
+              columns={c.name: {"type": c.type, "reason": c.reason, "missing": c.n_missing, "unique": c.n_unique,
+                                "derived_from": c.derived_from} for c in cols.values()})
+    n_orig = len(cols) - len(derived_f) - len(derived_t)
+    rep.say(f"[資料] {os.path.basename(a.file)}：{info['rows']:,} 列 × {n_orig} 欄　sha256 {info['sha256'][:16]}…")
+    if known:
+        rep.say(f"已知教學資料「{known['name']}」：{known['what']}", 1)
+        rep.say(f"來源 {known['source']}　使用條件 {known['terms']}", 1)
+    rows = []
+    for c in cols.values():
+        ex = ", ".join(x if len(x) <= 14 else x[:13] + "…" for x in c.examples[:3])
+        rows.append([c.name + ("（算出來的）" if c.derived_from else ""), c.type,
+                     f"{c.n_missing:,}" if c.n_missing else "", f"{c.n_unique:,}", ex, c.reason])
+    rep.say(table(["欄位", "型態", "缺值", "種類", "範例", "為什麼"], rows), 1)
+    for c in cols.values():
+        if c.derived_from:
+            rep.say(f"{c.name} = {c.derived_from}", 1)
+    return cols, info, tnames
+
+
+def choose_inputs(a, cols, tnames, rep):
+    from .data import split_list
+    drop = set(split_list(a.drop))
+    for c in drop:
+        if c not in cols:
+            fail(f"--drop 指定了不存在的欄位 {c}")
+    derived = [c.name for c in cols.values() if c.derived_from and c.name not in tnames]
+    if a.features:
+        inputs = split_list(a.features)
+        for c in inputs:
+            if c not in cols:
+                fail(f"--features 指定了不存在的欄位 {c}")
+        inputs += [d for d in derived if d not in inputs]
+        why = "你用 --features 指定" + ("，加上算出來的欄位" if derived else "")
+    else:
+        inputs = [c for c in cols if c not in tnames]
+        why = "除了輸出以外的全部欄位"
+    skipped, out = [], []
+    for c in inputs:
+        col = cols[c]
+        if c in drop:
+            skipped.append(f"{c}（--drop）")
+        elif col.type == "text":
+            skipped.append(f"{c}（文字：可以用 extract / contains / len 取出特徵）")
+        elif col.type == "id":
+            skipped.append(f"{c}（編號沒有意義）")
+        else:
+            out.append(c)
+    rep.say(f"\n[輸入] {why}：{', '.join(out) or '（沒有）'}")
+    if skipped:
+        rep.say(f"不用：{'；'.join(skipped)}", 1)
+    return out
+
+
+# ---------- inspect ----------
+
+def cmd_inspect(a):
+    from .data import Target, split
+    from .ladder import run_ladder
+    from .report import Reporter
+    rep = Reporter()
+    cols, info, tnames = prepare(a, rep)
+    if not tnames:
+        rep.say("\n加上 --target 欄位，會順便用每一欄單獨猜答案，檢查資料洩漏")
+        return
+    tr, va = split(info["rows"], a.seed)
+    targets = [Target(cols[t], tr) for t in tnames]
+    for t in targets:
+        rep.say(f"\n[輸出] {t.name}：{t.describe()}")
+    run_ladder(cols, [], targets, tr, va, rep, ladder="rules")
+
+
+# ---------- run ----------
+
+def parse_sweep(spec):
+    out = {}
+    for part in (spec or "").split():
+        if "=" not in part:
+            fail(f"--sweep 要寫成 key=v1,v2：{part}")
+        k, v = part.split("=", 1)
+        if k not in ("lr", "hidden", "layers", "steps"):
+            fail(f"--sweep 可以調的是 lr / hidden / layers / steps：{k}")
+        out[k] = [x for x in v.split(",") if x]
+    return out
+
+
+def pick_device(a, n_rows, width, rep):
+    import torch
+    if a.device != "auto":
+        if a.device == "mps" and not torch.backends.mps.is_available():
+            fail("這台機器沒有 MPS")
+        if a.device == "cuda" and not torch.cuda.is_available():
+            fail("這台機器沒有 CUDA")
+        rep.say(f"device {a.device}（你指定的）", 1)
+        return a.device
+    if n_rows * max(width, 1) < 5_000_000:
+        rep.say(f"device cpu：資料小（{n_rows:,} 列 × {width} 個欄位），每一步的計算量太小，"
+                "搬到 GPU 的固定成本會比計算本身大（要比較：buildmyml bench）", 1)
+        return "cpu"
+    dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    rep.say(f"device {dev}：資料夠大，GPU 開始划算", 1)
+    return dev
+
+
+def cmd_run(a):
+    from .data import Target, split, split_list
+    from .ladder import run_ladder
+    from .predict import compare_predictions
+    from .report import Reporter, markdown_report, now
+    if not a.target:
+        fail("要用 --target 指定輸出欄位")
+    from . import cap_mps_memory
+    cap_mps_memory()  # MPS 用到建議上限就報錯，不拖垮整台機器
+    stem = os.path.splitext(os.path.basename(a.file))[0]
+    name = a.name or f"{stem}-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    run_dir = os.path.join(a.runs, name)
+    had_predictions = os.path.exists(os.path.join(run_dir, "predictions.md"))
+    rep = Reporter(run_dir)
+    rep.event("start", run=name, time=now(), version=__version__,
+              command="buildmyml " + " ".join(shlex.quote(x) for x in (a.argv or [])), device=a.device)
+    cols, info, tnames = prepare(a, rep)
+    tr, va = split(info["rows"], a.seed)
+    rep.say(f"\n[切分] 固定 seed {a.seed} 打亂，train {len(tr):,} 列 / val {len(va):,} 列")
+    rep.say("為什麼：val 的答案模型練的時候完全不看，最後拿來打分數；只看 train 分數會被「背答案」騙", 1)
+    rep.event("split", train=len(tr), val=len(va), seed=a.seed)
+    targets = [Target(cols[t], tr) for t in tnames]
+    for t in targets:
+        rep.say(f"[輸出] {t.name}：{t.describe()}")
+    rep.event("targets", names=tnames, kinds=[t.kind for t in targets])
+    inputs = choose_inputs(a, cols, tnames, rep)
+    device = pick_device(a, info["rows"], len(inputs), rep)
+    cv = info["rows"] < 5000 if a.cv == "auto" else a.cv == "on"
+    if cv:
+        rep.say("資料少於 5,000 列：每個模型另外跑 5-fold 交叉驗證（val 換 5 種切法，報平均和範圍）", 1)
+    run_ladder(cols, inputs, targets, tr, va, rep, device=device, ladder=a.ladder,
+               sweep=parse_sweep(a.sweep), cv=cv, keep=set(split_list(a.keep)))
+    if had_predictions:
+        compare_predictions(run_dir, rep)
+    rep.close()
+    markdown_report(run_dir)
+    rep.say(f"\n結果：{run_dir}/（events.jsonl、report.md）")
+
+
+# ---------- report / predict / bench ----------
+
+def cmd_report(a):
+    from .report import markdown_report
+    if not os.path.exists(os.path.join(a.run, "events.jsonl")):
+        fail(f"{a.run} 裡沒有 events.jsonl")
+    print(markdown_report(a.run))
+
+
+def cmd_predict(a):
+    from .predict import write_template
+    path = write_template(os.path.join(a.runs, a.name))
+    print(f"在 {path} 寫下預測，再用同一個名字跑：buildmyml run <檔案> --target … --name {a.name}")
+
+
+def cmd_bench(a):
+    from .bench import bench
+    bench(a.rows, a.width, a.steps)
 
 
 def build_parser():
@@ -54,15 +239,53 @@ def build_parser():
     p.add_argument("--version", action="version", version=f"buildMyML {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor", help="check python / torch / device").set_defaults(func=cmd_doctor)
-    for name, (help_, version) in PLANNED.items():
-        sp = sub.add_parser(name, help=f"[{version}, planned] {help_}")
-        sp.add_argument("args", nargs=argparse.REMAINDER)
-        sp.set_defaults(func=cmd_planned)
+
+    def data_args(sp):
+        sp.add_argument("file", help="CSV / TSV")
+        sp.add_argument("--sep", default=None, help="分隔字元（預設依副檔名：.tsv 是 tab，其他是逗號）")
+        sp.add_argument("--type", action="append", help="覆寫型態：欄位:number|category|boolean|text|date|id")
+        sp.add_argument("--feature", action="append", help="算出來的輸入欄位：'名稱 = 運算式'（可重複）")
+        sp.add_argument("--target", action="append", help="輸出欄位：一個、逗號分隔多個，或 '名稱 = 運算式'")
+        sp.add_argument("--seed", type=int, default=42, help="切分 train / val 的 seed")
+
+    sp = sub.add_parser("inspect", help="look at a CSV/TSV: types with reasons, missing values; with --target, leakage checks")
+    data_args(sp)
+    sp.set_defaults(func=cmd_inspect)
+
+    sp = sub.add_parser("run", help="baseline → rules → linear → MLP on your columns, reporting every step")
+    data_args(sp)
+    sp.add_argument("--features", action="append", help="只用這些欄位當輸入（逗號分隔）；預設全部")
+    sp.add_argument("--drop", action="append", help="不要當輸入的欄位（逗號分隔）")
+    sp.add_argument("--keep", action="append", help="即使懷疑資料洩漏也保留的欄位")
+    sp.add_argument("--ladder", choices=["auto", "all"], default="auto", help="auto：值得才試大模型；all：全部試")
+    sp.add_argument("--sweep", default=None, help="參數比較，例如 'lr=0.01,0.001 hidden=16,64'")
+    sp.add_argument("--cv", choices=["auto", "on", "off"], default="auto", help="5-fold 交叉驗證（auto：少於 5,000 列才跑）")
+    sp.add_argument("--device", default="auto", help="auto | cpu | mps | cuda")
+    sp.add_argument("--name", default=None, help="結果資料夾名稱（預設 檔名-時間）")
+    sp.add_argument("--runs", default="runs", help="結果放在哪個資料夾")
+    sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("predict", help="write your predictions before a run; the report compares them with the results")
+    sp.add_argument("name", help="之後 run --name 用的名字")
+    sp.add_argument("--runs", default="runs")
+    sp.set_defaults(func=cmd_predict)
+
+    sp = sub.add_parser("report", help="markdown report of a run, real numbers only")
+    sp.add_argument("run", help="runs/<名稱>")
+    sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("bench", help="the same model on cpu / mps / cuda: rows per second")
+    sp.add_argument("--rows", type=int, default=100_000)
+    sp.add_argument("--width", type=int, default=64)
+    sp.add_argument("--steps", type=int, default=50)
+    sp.set_defaults(func=cmd_bench)
     return p
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     a = build_parser().parse_args(argv)
+    a.argv = argv
     a.func(a)
 
 

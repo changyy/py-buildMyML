@@ -1,0 +1,205 @@
+"""資料準備：讀表、算衍生欄位、判斷型態、切分、轉成模型的數字（每個決定都回報）。"""
+import numpy as np
+
+from . import expr
+from .known import lookup
+from .table import Column, infer, read_table, sha256_file
+
+SEED = 42
+VAL_FRAC = 0.2
+RARE = 5               # train 裡出現不到 5 次的類別併成「其他」
+MISSING_FLAG_FRAC = 0.01  # 缺值超過 train 的 1% 才加「是否缺值」欄
+
+
+class DataError(ValueError):
+    pass
+
+
+def split(n, seed=SEED, val_frac=VAL_FRAC):
+    """固定 seed 打亂，前 80% train、後 20% val。"""
+    idx = np.random.default_rng(seed).permutation(n)
+    k = int(round(n * (1 - val_frac)))
+    return idx[:k], idx[k:]
+
+
+def kfold(n, k=5, seed=SEED):
+    idx = np.random.default_rng(seed).permutation(n)
+    folds = np.array_split(idx, k)
+    for i in range(k):
+        yield np.concatenate([f for j, f in enumerate(folds) if j != i]), folds[i]
+
+
+def parse_types(specs):
+    out = {}
+    for s in specs or []:
+        for part in s.split(","):
+            if ":" not in part:
+                raise DataError(f"--type 要寫成 欄位:型態，例如 pclass:category：{part}")
+            k, v = (x.strip() for x in part.split(":", 1))
+            if v not in ("number", "category", "boolean", "text", "date", "id"):
+                raise DataError(f"--type {k}:{v}：型態要是 number / category / boolean / text / date / id")
+            out[k] = v
+    return out
+
+
+def split_list(specs):
+    return [c.strip() for s in specs or [] for c in s.split(",") if c.strip()]
+
+
+def row_values(cols, n):
+    """給運算式用：數字欄位 → float，其他 → 字串，缺值 None。"""
+    conv = {}
+    for name, c in cols.items():
+        conv[name] = c.floats() if c.type == "number" else c.values
+    return [{name: conv[name][i] for name in cols} for i in range(n)]
+
+
+def load(path, sep=None, types=None, derived=()):
+    """讀檔 → (cols, info)。derived = ['名稱 = 運算式', ...]，依序算出新欄位（後面的可以用前面的）。"""
+    types = types or {}
+    cols = read_table(path, sep)
+    n = len(next(iter(cols.values())).values) if cols else 0
+    if n == 0:
+        raise DataError(f"{path}：沒有資料列")
+    sha = sha256_file(path)
+    for c in cols.values():
+        infer(c, n, types.get(c.name))
+    for spec in derived:
+        try:
+            name, tree, src, names = expr.parse(spec)
+        except expr.ExprError as e:
+            raise DataError(str(e)) from None
+        unknown = sorted(names - set(cols))
+        if unknown:
+            raise DataError(f"{name} = {src}：沒有欄位 {', '.join(unknown)}（有：{', '.join(cols)}）")
+        vals = [expr.to_text(v) for v in expr.evaluate(tree, row_values(cols, n))]
+        c = Column(name, vals, derived_from=src)
+        cols[name] = infer(c, n, types.get(name))
+    unknown = sorted(set(types) - set(cols))
+    if unknown:
+        raise DataError(f"--type 指定了不存在的欄位：{', '.join(unknown)}")
+    return cols, {"file": path, "rows": n, "sha256": sha, "known": lookup(sha)}
+
+
+class Encoder:
+    """一個輸入欄位 → 一或多個數字。參數（中位數、平均、類別）只用 train 決定。"""
+
+    def __init__(self, col, train_idx):
+        self.col, self.name, self.type = col, col.name, col.type
+        self.notes = []
+        if self.type == "number":
+            x = np.array([np.nan if v is None else v for v in col.floats()], dtype=np.float64)
+            tr = x[train_idx]
+            self.median = float(np.nanmedian(tr)) if np.isfinite(tr).any() else 0.0
+            miss_tr = int(np.isnan(tr).sum())
+            self.flag = miss_tr > MISSING_FLAG_FRAC * len(tr)
+            filled = np.where(np.isnan(x), self.median, x)
+            self.mean, self.std = float(filled[train_idx].mean()), float(filled[train_idx].std()) or 1.0
+            self.names = [self.name] + ([f"{self.name}_缺值"] if self.flag else [])
+            if miss_tr:
+                self.notes.append(f"缺值補 train 中位數 {self.median:g}" +
+                                  (f"，另加一欄「{self.name}_缺值」" if self.flag else "（缺值很少，不另加欄）"))
+            self.notes.append(f"標準化：減 train 平均 {self.mean:.3g}、除以標準差 {self.std:.3g}")
+        elif self.type in ("category", "boolean"):
+            counts = {}
+            for i in train_idx:
+                v = col.values[i]
+                if v is not None:
+                    counts[v] = counts.get(v, 0) + 1
+            levels = sorted(counts, key=lambda k: (-counts[k], k))
+            if self.type == "boolean":  # 布林：基準一定是「否」，那一欄的意思就是「是」
+                levels = sorted(levels, key=lambda k: k.lower() not in ("0", "false", "no", "n", "f"))
+            self.ref = levels[0] if levels else None
+            rare = [k for k in levels[1:] if counts[k] < RARE] if self.type == "category" else []  # 布林不併
+            self.levels = [k for k in levels[1:] if k not in rare]
+            self.other = bool(rare) and sum(counts[k] for k in rare) >= RARE
+            self.names = [f"{self.name}={k}" for k in self.levels] + ([f"{self.name}=其他"] if self.other else [])
+            self.notes.append(f"one-hot：以最常見的「{self.ref}」為基準（全 0），其他 {len(self.names)} 種各一欄"
+                              + (f"；train 少於 {RARE} 次的 {len(rare)} 種併成「其他」" if rare else "")
+                              + ("；缺值當基準" if col.n_missing else ""))
+        elif self.type == "date":
+            self.names = [f"{self.name}_年", f"{self.name}_月", f"{self.name}_星期"]
+            self.notes.append("拆成年、月、星期幾，再標準化")
+            parts = np.array([self._date_parts(v) for v in col.values], dtype=np.float64)
+            tr = parts[train_idx]
+            self.median = np.nanmedian(tr, axis=0)
+            filled = np.where(np.isnan(parts), self.median, parts)
+            self.mean, self.std = filled[train_idx].mean(0), filled[train_idx].std(0)
+            self.std[self.std == 0] = 1.0
+        else:
+            raise DataError(f"{self.name} 是 {self.type}，不能直接當輸入")
+
+    @staticmethod
+    def _date_parts(v):
+        import datetime as dt
+        if v is None:
+            return (np.nan, np.nan, np.nan)
+        s = v.replace("/", "-").split(" ")[0].split("T")[0]
+        try:
+            d = dt.date(*map(int, s.split("-")))
+        except (ValueError, TypeError):
+            return (np.nan, np.nan, np.nan)
+        return (d.year, d.month, d.weekday())
+
+    def transform(self):
+        c = self.col
+        if self.type == "number":
+            x = np.array([np.nan if v is None else v for v in c.floats()], dtype=np.float64)
+            out = [(np.where(np.isnan(x), self.median, x) - self.mean) / self.std]
+            if self.flag:
+                out.append(np.isnan(x).astype(np.float64))
+            return np.stack(out, 1)
+        if self.type in ("category", "boolean"):
+            idx = {k: j for j, k in enumerate(self.levels)}
+            M = np.zeros((len(c.values), len(self.names)))
+            for i, v in enumerate(c.values):
+                if v is None or v == self.ref:
+                    continue
+                if v in idx:
+                    M[i, idx[v]] = 1
+                elif self.other:
+                    M[i, -1] = 1
+            return M
+        parts = np.array([self._date_parts(v) for v in c.values], dtype=np.float64)
+        return (np.where(np.isnan(parts), self.median, parts) - self.mean) / self.std
+
+
+class Target:
+    """一個輸出欄位：分類（類別 / 布林）或回歸（數字）。"""
+
+    def __init__(self, col, train_idx):
+        self.col, self.name = col, col.name
+        if col.type in ("category", "boolean"):
+            self.kind = "classify"
+            counts = {}
+            for i in train_idx:
+                v = col.values[i]
+                if v is not None:
+                    counts[v] = counts.get(v, 0) + 1
+            self.classes = sorted(counts, key=lambda k: (-counts[k], k))
+            if len(self.classes) < 2:
+                raise DataError(f"輸出欄位 {self.name} 在 train 裡只有一種值，沒有東西可學")
+            if len(self.classes) == 2:  # 二元：正類 = 1 / true / yes，否則 = 少數類
+                pos = [k for k in self.classes if k.lower() in ("1", "true", "yes", "y", "t")]
+                self.classes = [k for k in self.classes if k not in pos] + pos if pos else self.classes
+            self.width = 1 if len(self.classes) == 2 else len(self.classes)
+            m = {k: j for j, k in enumerate(self.classes)}
+            self.y = np.array([m.get(v, -1) if v is not None else -1 for v in col.values], dtype=np.int64)
+        elif col.type == "number":
+            self.kind = "regress"
+            x = np.array([np.nan if v is None else v for v in col.floats()], dtype=np.float64)
+            self.mean, self.std = float(np.nanmean(x[train_idx])), float(np.nanstd(x[train_idx])) or 1.0
+            self.y = x
+            self.width = 1
+        else:
+            raise DataError(f"輸出欄位 {self.name} 是 {col.type}：要是類別、布林或數字（可以用 --type 或運算式轉換）")
+
+    def valid(self):
+        return self.y >= 0 if self.kind == "classify" else ~np.isnan(self.y)
+
+    def describe(self):
+        if self.kind == "classify":
+            if self.width == 1:
+                return f"二元分類：{self.classes[0]} / {self.classes[1]}（模型輸出 1 個數字：是「{self.classes[1]}」的機率）"
+            return f"{len(self.classes)} 類分類：{', '.join(self.classes[:8])}{' …' if len(self.classes) > 8 else ''}"
+        return f"回歸：預測數字（train 平均 {self.mean:.4g}、標準差 {self.std:.4g}）"
