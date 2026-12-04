@@ -6,6 +6,7 @@ import sys
 from ._version import __version__
 
 PLANNED = {  # command: (help, version it arrives in)
+    "get": ("download a teaching dataset (e.g. titanic) and check its sha256", "v1"),
     "inspect": ("look at a CSV/TSV: type guess per column with reasons, missing values, leakage warnings", "v1"),
     "run": ("baseline → rules → linear → MLP on your columns, reporting every step", "v1"),
     "predict": ("write your predictions before a run; the report compares them with the results", "v1"),
