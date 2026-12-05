@@ -271,6 +271,13 @@ def diagnose_curve(curve, base_train, higher):
         if base_train is not None and last["train"] <= base_train + 0.02:
             out.append(("學不起來", f"連 train 都只有 {pct(last['train'])}，跟基準線 {pct(base_train)} 差不多",
                         "檢查輸入欄位和型態判斷，或調學習率"))
+    if higher and len(curve) >= 3 and last["train"] is not None and last["val"] is not None:
+        top = max(curve[len(curve) // 2:-1], key=lambda c: c["val"] if c["val"] is not None else -1)
+        if (top["val"] is not None and top["val"] - last["val"] > 0.02 and top["train"] is not None
+                and top["train"] - last["train"] > 0.02):
+            out.append(("分數不穩", f"第 {top['step']} 步 val {pct(top['val'])}，最後掉到 {pct(last['val'])}，train 也一起掉"
+                        f"（{pct(top['train'])} → {pct(last['train'])}）：不是過擬合，是學習率固定、每一步都跨太大，停在哪一步全看運氣",
+                        "--lr-decay（學習率後段慢慢降到 0），或加步數"))
     k = max(1, int(len(curve) * 0.8) - 1)
     v80, vend = curve[k]["val_loss"], last["val_loss"]
     lowest = min(c["val_loss"] for c in curve)
@@ -388,7 +395,7 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
             rep.say(f"\n這一版一次只用一個圖片欄位：用 {images[0]}，不用 {', '.join(images[1:])}")
         return run_image_ladder(cols, images[0], targets, tr, va, rep, device, image["steps"], image["batch"],
                                 image["eval_every"], others=[c for c in inputs if c != images[0]], base_train=b_tr,
-                                models=image.get("models"))
+                                models=image.get("models"), lr_decay=image.get("lr_decay", False))
 
     # 編碼輸入
     def encode(train_idx, quiet=False):

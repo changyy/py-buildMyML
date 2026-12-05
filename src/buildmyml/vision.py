@@ -4,6 +4,7 @@
 圖片太多時整批訓練放不下，改成小批次（每步隨機抽 --batch 張），每 --eval-every 步量一次 train / val。
 """
 import hashlib
+import math
 import os
 import time
 
@@ -17,8 +18,8 @@ CACHE_MIN = 1000             # 至少這麼多張才存解碼後的快取
 TRAIN_EVAL = 2000            # 學習曲線上的 train 分數只用前 2,000 張（省時間）
 ARCH = {  # 名稱: (架構, 為什麼)
     "線性模型": ("linear", "每個像素一個權重（每個輸出各一組），加總後判斷：等於把圖片攤平成一長串數字，沒有「相鄰」的概念"),
-    "MLP 512×2": ("mlp", "兩層各 512 個單元的隱藏層：能學像素之間的組合，但仍然不知道哪些像素相鄰，字往旁邊移一格就是全新的輸入"),
-    "CNN": ("cnn", "卷積：同一組 3×3 的小濾鏡掃過整張圖，字出現在哪裡都用同一組權重；再一層層縮小，從筆畫組合成字"),
+    "MLP 512×2": ("mlp", "兩層各 512 個單元的隱藏層：能學像素之間的組合，但仍然不知道哪些像素相鄰，東西往旁邊移一格就是全新的輸入"),
+    "CNN": ("cnn", "卷積：同一組 3×3 的小濾鏡掃過整張圖，東西出現在哪裡都用同一組權重；再一層層縮小，從邊緣、紋路組合成形狀"),
 }
 
 
@@ -212,7 +213,7 @@ def decode(t, z):
 
 # ---------- 訓練（小批次） ----------
 
-def train(arch, enc, X, targets, tr, va, steps, batch, lr, device, eval_every, rep, warmup=10):
+def train(arch, enc, X, targets, tr, va, steps, batch, lr, device, eval_every, rep, warmup=10, lr_decay=False):
     """回傳 (model, 每個輸出的預測, 學習曲線, 訓練秒數, 參數量)。秒數只算訓練，不含中間的評估。"""
     import torch
     import torch.nn.functional as F
@@ -283,6 +284,9 @@ def train(arch, enc, X, targets, tr, va, steps, batch, lr, device, eval_every, r
     sync()
     t0 = time.time()
     for i in range(1, steps + 1):
+        if lr_decay:   # 學習率從 lr 沿餘弦曲線降到 0：後段步子變小，分數不再跳來跳去
+            for pg in state["opt"].param_groups:
+                pg["lr"] = lr * 0.5 * (1 + math.cos(math.pi * (i - 1) / steps))
         loss = step()
         if i % 50 == 0 or i == steps:
             loss_sum += loss.item()
@@ -341,7 +345,7 @@ def chars_report(t, pred, va, rep):
 # ---------- 階梯 ----------
 
 def run_image_ladder(cols, image_col, targets, tr, va, rep, device, steps, batch, eval_every, lr=1e-3,
-                     others=(), base_train=None, models=None):
+                     others=(), base_train=None, models=None, lr_decay=False):
     import torch
     from .ladder import SIMPLER_WITHIN, combined, diagnose_curve, fmt, metric_name
     higher_name, higher = metric_name(targets)
@@ -360,7 +364,7 @@ def run_image_ladder(cols, image_col, targets, tr, va, rep, device, steps, batch
     X = torch.from_numpy(probe_px).to(device)
     n_ep = steps * batch / len(tr)
     rep.say(f"訓練方式：小批次，每步隨機抽 {batch} 張，{steps:,} 步（約 {n_ep:.1f} 個 epoch：每張 train 圖平均看 {n_ep:.1f} 次），"
-            f"AdamW 學習率 {lr}；每 {eval_every} 步量一次 train（前 {min(TRAIN_EVAL, len(tr)):,} 張）和 val", 1)
+            f"AdamW 學習率 {lr}{'，沿餘弦曲線降到 0（--lr-decay）' if lr_decay else ''}；每 {eval_every} 步量一次 train（前 {min(TRAIN_EVAL, len(tr)):,} 張）和 val", 1)
 
     plan = ["線性模型", "MLP 512×2", "CNN"]
     if models:   # --models linear,cnn：只跑這幾個（大資料時省時間；基準線一定跑）
@@ -373,7 +377,7 @@ def run_image_ladder(cols, image_col, targets, tr, va, rep, device, steps, batch
         rep.say(f"\n[{n}] {name}" + (f"：{describe_cnn(enc.shape)}" if arch == "cnn" else ""))
         rep.say(f"為什麼：{why}", 1)
         model, preds, curve, secs, params = train(arch, enc, X, targets, tr, va, steps, batch, lr, device,
-                                                  eval_every, rep)
+                                                  eval_every, rep, lr_decay=lr_decay)
         tr_eval = tr[:TRAIN_EVAL]
         r_tr, r_va = combined(targets, preds, tr_eval), combined(targets, preds, va)
         speed = steps * batch / secs if secs else 0

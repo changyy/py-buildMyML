@@ -198,7 +198,7 @@ repeatable), `--target "a, b"` (several outputs, one head each) or `--target "na
 `--type col:category` (override a type guess), `--drop`, `--keep` (keep a suspected leak), `--ladder all`,
 `--sweep "lr=0.01,0.001 hidden=16,64"`, `--cv on|off`, `--device auto|cpu|mps|cuda`, `--val FILE` (a separate
 validation file), `--limit N` (first N rows), `--balance` (weight classes by 1 / count; when the smallest class is
-under 20% of train the main score is already balanced accuracy, with per-class recall); for images `--steps`, `--batch`, `--eval-every`, `--models linear,cnn` (skip rungs).
+under 20% of train the main score is already balanced accuracy, with per-class recall); for images `--steps`, `--batch`, `--eval-every`, `--models linear,cnn` (skip rungs), `--lr-decay` (cosine learning-rate decay).
 
 Expressions are parsed, not executed: arithmetic, comparisons, `and`/`or`/`not`, `x if cond else y`, and the
 functions `log sqrt abs round min max clip bin extract contains len lower upper number text missing`.

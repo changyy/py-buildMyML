@@ -250,7 +250,8 @@ def cmd_run(a):
     try:
         out = run_ladder(cols, inputs, targets, tr, va, rep, device=device, ladder=a.ladder,
                          sweep=parse_sweep(a.sweep), cv=cv, keep=set(split_list(a.keep)),
-                         image={"steps": steps, "batch": a.batch, "eval_every": a.eval_every, "models": models})
+                         image={"steps": steps, "batch": a.batch, "eval_every": a.eval_every, "models": models,
+                                "lr_decay": a.lr_decay})
     except DataError as e:
         rep.close()
         fail(str(e))
@@ -558,6 +559,7 @@ def build_parser():
     sp.add_argument("--device", default="auto", help="auto | cpu | mps | cuda")
     sp.add_argument("--steps", type=int, default=None, help="圖片模型：訓練幾步（預設約 10 個 epoch，2,000–8,000 步）")
     sp.add_argument("--batch", type=int, default=128, help="圖片模型：每步幾張")
+    sp.add_argument("--lr-decay", action="store_true", help="圖片模型：學習率沿餘弦曲線降到 0（分數不穩時）")
     sp.add_argument("--models", help="圖片模型：只跑這幾個，例如 linear,cnn（預設 linear,mlp,cnn 全跑）")
     sp.add_argument("--eval-every", type=int, default=500, help="圖片模型：每幾步量一次 train / val（學習曲線）")
     sp.add_argument("--name", default=None, help="結果資料夾名稱（預設 檔名-時間）")

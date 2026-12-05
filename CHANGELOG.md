@@ -13,6 +13,9 @@
   objects found, false-positive groups), `--out` writes `counts.csv`, `false_positives.csv` and figures,
   `--hard-negatives` saves the false positives as tiles + `hard_negatives.csv` for another round of training.
 - `run --models linear,cnn`: only these image models (the baseline always runs).
+- `run --lr-decay`: image models lower the learning rate to 0 along a cosine; a new diagnosis 分數不穩 (unstable)
+  when train and val drop together at the end (a constant learning rate, not overfitting).
+- `count` prints each image as it goes (also when the output goes to a file).
 - Fix: "val最好" spacing in the chosen-model line.
 
 ## 1.20261205.1103111 (v2: images)

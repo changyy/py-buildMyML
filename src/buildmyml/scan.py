@@ -105,10 +105,11 @@ def figure(path, out_png, xs, ys, grid, s, mode, threshold, objects, scale=8):
     small.save(out_png)
 
 
-def count(model, images, out=None, stride=None, threshold=0.5, truth=None, device="cpu", figures=10, say=print,
+def count(model, images, out=None, stride=None, threshold=0.5, truth=None, device="cpu", figures=10, say=None,
           hard=False):
     """`buildmyml count`：多張大圖 → 每張的數量（+ 對答案）。truth = {圖檔名: [物件]}（用檔名對）。
     hard：把誤判的窗格（每群最有把握的一格）存成小塊 + OUT/hard_negatives.csv，加進 train 再練一次（難的負例）。"""
+    say = say or (lambda m: print(m, flush=True))   # 長時間掃描：每張都馬上印出來（輸出導到檔案時也是）
     rows, fp_rows = [], []
     if out:
         os.makedirs(out, exist_ok=True)

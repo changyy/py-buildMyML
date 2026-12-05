@@ -130,3 +130,11 @@ def test_imbalanced_target_uses_balanced_accuracy_and_balance_weights(tmp_path, 
     assert "--balance：訓練時每一類的權重" in out
     bal = {e["name"]: e for e in events(tmp_path / "runs" / "bal") if e["kind"] == "step"}
     assert bal["線性模型"]["val"] > steps["線性模型"]["val"]
+
+
+def test_unstable_curve_is_not_called_overfitting():
+    from buildmyml.ladder import diagnose_curve
+    c = lambda s, tr, va, vl: {"step": s, "train": tr, "val": va, "val_loss": vl, "train_loss": vl}
+    curve = [c(500, 0.88, 0.90, 0.25), c(1000, 0.92, 0.92, 0.20), c(1500, 0.96, 0.96, 0.12), c(2000, 0.92, 0.92, 0.21)]
+    names = [d[0] for d in diagnose_curve(curve, 0.5, True)]
+    assert "分數不穩" in names and "過擬合" not in names
