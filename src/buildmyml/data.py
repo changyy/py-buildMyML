@@ -236,8 +236,9 @@ IMBALANCED = 0.2   # 最少的一類佔 train 不到 20%：主要指標改用平
 class Target:
     """一個輸出欄位：分類（類別 / 布林）、一樣長的字串（每個位置一個分類）或回歸（數字）。"""
 
-    def __init__(self, col, train_idx, balance=False):
+    def __init__(self, col, train_idx, balance=False, val_idx=None, balanced=None):
         self.col, self.name = col, col.name
+        self.val_shares = None
         self.balanced, self.class_weight = False, None
         if col.type in ("category", "boolean"):
             self.kind = "classify"
@@ -258,6 +259,14 @@ class Target:
             n = np.array([counts[k] for k in self.classes], dtype=np.float64)
             self.shares = n / n.sum()
             self.balanced = bool(self.shares.min() < IMBALANCED)
+            if val_idx is not None and len(val_idx):   # val 的比例可能跟 train 不一樣（例如另一個 --val 檔案）
+                vy = self.y[np.asarray(val_idx)]
+                vy = vy[vy >= 0]
+                if len(vy):
+                    self.val_shares = np.bincount(vy, minlength=len(self.classes)) / len(vy)
+                    self.balanced = self.balanced or bool(self.val_shares.min() < IMBALANCED)
+            if balanced is not None:   # k-fold 沿用整體的判斷
+                self.balanced = balanced
             if balance:   # 每一類的權重 = 總數 /（類別數 × 這一類的數量）：少數類答錯的代價變大
                 self.class_weight = n.sum() / (len(n) * n)
         elif col.type == "text" and chars_shape(col.values):
@@ -333,9 +342,16 @@ class Target:
             else:
                 text = f"{len(self.classes)} 類分類：{', '.join(self.classes[:8])}{' …' if len(self.classes) > 8 else ''}"
             if self.balanced:
-                j = int(self.shares.argmin())
-                text += (f"\n  類別不平衡：「{self.classes[j]}」只佔 train 的 {self.shares[j]:.1%}，全猜多數類的正確率就有 "
-                         f"{self.shares.max():.1%}。主要指標改用平均認出率（每一類各自猜對的比例取平均），正確率另外列")
+                vs = self.val_shares
+                if self.shares.min() < IMBALANCED or vs is None:
+                    j, where, sh = int(self.shares.argmin()), "train", self.shares
+                else:
+                    j, where, sh = int(vs.argmin()), "val", vs
+                text += (f"\n  類別不平衡：「{self.classes[j]}」只佔 {where} 的 {sh[j]:.1%}，全猜多數類的正確率就有 "
+                         f"{sh.max():.1%}。主要指標改用平均認出率（每一類各自猜對的比例取平均），正確率另外列")
+                if where == "val":
+                    text += (f"\n  train 和 val 的比例不一樣：train 裡「{self.classes[j]}」佔 {self.shares[j]:.1%}、val 只有 "
+                             f"{vs[j]:.1%}（訓練時看到的比例，跟真的拿去用時不同）")
                 if self.class_weight is not None:
                     text += "\n  --balance：訓練時每一類的權重 " + "、".join(
                         f"{k} ×{w:.2f}" for k, w in zip(self.classes, self.class_weight)) + "（少數類答錯的代價變大）"

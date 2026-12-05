@@ -225,7 +225,7 @@ def cmd_run(a):
     rep.say("為什麼：val 的答案模型練的時候完全不看，最後拿來打分數；只看 train 分數會被「背答案」騙", 1)
     rep.event("split", train=len(tr), val=len(va), seed=None if info["val"] else a.seed)
     try:
-        targets = [Target(cols[t], tr, balance=a.balance) for t in tnames]
+        targets = [Target(cols[t], tr, balance=a.balance, val_idx=va) for t in tnames]
     except DataError as e:
         fail(str(e))
     for t in targets:

@@ -443,7 +443,7 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
             vals = []
             for ftr, fva in kfold(n_rows):
                 Xf, _, _ = encode(ftr, quiet=True)
-                tf = [Target(t.col, ftr, balance=t.class_weight is not None) for t in targets]
+                tf = [Target(t.col, ftr, balance=t.class_weight is not None, balanced=t.balanced) for t in targets]
                 _, pf, _, _, _ = train_net(Xf, tf, ftr, fva, hidden, lr, steps, device)
                 vals.append(combined(tf, pf, fva))
             cv_res = (float(np.mean(vals)), float(min(vals)), float(max(vals)))

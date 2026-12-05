@@ -138,3 +138,19 @@ def test_unstable_curve_is_not_called_overfitting():
     curve = [c(500, 0.88, 0.90, 0.25), c(1000, 0.92, 0.92, 0.20), c(1500, 0.96, 0.96, 0.12), c(2000, 0.92, 0.92, 0.21)]
     names = [d[0] for d in diagnose_curve(curve, 0.5, True)]
     assert "分數不穩" in names and "過擬合" not in names
+
+
+def test_imbalance_in_val_file_only_switches_to_balanced_accuracy(tmp_path, capsys):
+    rng = np.random.default_rng(1)
+    def rows(n, share):
+        out = []
+        for _ in range(n):
+            rare = int(rng.random() < share)
+            out.append([round(rng.normal() + rare * 1.5, 3), rare])
+        return out
+    write_csv(tmp_path / "tr.csv", ["a", "rare"], rows(600, 0.3))
+    write_csv(tmp_path / "va.csv", ["a", "rare"], rows(400, 0.05))
+    main(["run", str(tmp_path / "tr.csv"), "--target", "rare", "--val", str(tmp_path / "va.csv"), "--cv", "off",
+          "--runs", str(tmp_path / "runs"), "--name", "v"])
+    out = capsys.readouterr().out
+    assert "只佔 val 的" in out and "train 和 val 的比例不一樣" in out and "平均認出率" in out
