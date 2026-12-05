@@ -92,7 +92,7 @@ def test_count_scans_whole_images(tmp_path, capsys):
     main(["count", str(tmp_path / "runs" / "detect"), imgs, "--truth", p, "--box", "x0,y0,x1,y1",
           "--out", str(tmp_path / "cd"), "--figures", "1", "--device", "cpu", "--hard-negatives", "--threshold", "0.05"])
     text = capsys.readouterr().out
-    assert "[數量] 4 張" in text and "找到" in text
+    assert "[數量] 4 張" in text and "找到" in text and "> 0.99：預測" in text
     got = list(csv.DictReader(open(tmp_path / "cd" / "counts.csv")))
     assert len(got) == 4 and {"count", "true", "found", "fp_groups"} <= set(got[0])
     assert os.path.exists(tmp_path / "cd" / "0_count.png")

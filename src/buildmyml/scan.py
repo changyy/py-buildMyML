@@ -115,22 +115,39 @@ def count(model, images, out=None, stride=None, threshold=0.5, truth=None, devic
         os.makedirs(out, exist_ok=True)
     t0 = time.time()
     tot = {"pred": 0.0, "true": 0, "found": 0, "fp_groups": 0, "windows": 0}
+    levels = sorted({threshold, 0.5, 0.9, 0.99})
+    by_level = {v: {"pred": 0, "found": 0, "fp": 0} for v in levels}   # 同一次掃描，換門檻再數一次（不用重掃）
     for k, path in enumerate(images):
         t1 = time.time()
         mode, xs, ys, grid, (W, H), s = scan(model, path, stride, device)
         tot["windows"] += grid.size
         name = os.path.basename(path)
+        ax, ay = np.array(xs), np.array(ys)
+
+        def cover(lab_, o):   # 中心點落在哪些窗格裡 → 那些窗格的群編號
+            jj = np.nonzero((ax <= o["x"]) & (o["x"] < ax + s))[0]
+            ii = np.nonzero((ay <= o["y"]) & (o["y"] < ay + s))[0]
+            return {int(g) for g in lab_[np.ix_(ii, jj)].ravel() if g}
         objects = truth.get(name) if truth is not None else None
         r = {"image": name}
         if mode == "detect":
+            for v in levels:
+                lv, nv = groups(grid > v)
+                by_level[v]["pred"] += nv
+                if objects is not None:
+                    hit = set()
+                    for o in objects:
+                        gs = cover(lv, o)
+                        by_level[v]["found"] += bool(gs)
+                        hit |= gs
+                    by_level[v]["fp"] += nv - len(hit)
             lab, n = groups(grid > threshold)
             r["count"] = n
             r["windows_on"] = int((grid > threshold).sum())
             if objects is not None:
                 hit_groups, found = set(), 0
                 for o in objects:
-                    gs = {int(lab[i, j]) for i, y in enumerate(ys) for j, x in enumerate(xs)
-                          if lab[i, j] and inside(o, x, y, s)}
+                    gs = cover(lab, o)
                     found += bool(gs)
                     hit_groups |= gs
                 r["found"] = found
@@ -178,6 +195,15 @@ def count(model, images, out=None, stride=None, threshold=0.5, truth=None, devic
             say(f"  找到 {tot['found']:,} / {tot['true']:,} 個（{tot['found'] / max(tot['true'], 1):.1%}）；"
                 f"沒碰到任何標註的「有」群 {tot['fp_groups']:,} 個（每張 {tot['fp_groups'] / len(rows):.2f}）：可能是誤判，"
                 "也可能是沒被標到的物件，要人看")
+    if mode == "detect" and rows:
+        say("  換門檻（同一次掃描）：")
+        for v in levels:
+            b = by_level[v]
+            line = f"    > {v:g}：預測 {b['pred']:,}"
+            if truth is not None:
+                line += (f"（標註 {tot['true']:,}，{(b['pred'] - tot['true']) / max(tot['true'], 1):+.0%}）；找到 "
+                         f"{b['found'] / max(tot['true'], 1):.1%}；誤判群每張 {b['fp'] / len(rows):.2f}")
+            say(line)
     if out:
         with open(os.path.join(out, "counts.csv"), "w", encoding="utf-8", newline="") as f:
             keys = list(dict.fromkeys(k for r in rows for k in r))

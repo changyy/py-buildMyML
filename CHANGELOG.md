@@ -15,7 +15,8 @@
 - `run --models linear,cnn`: only these image models (the baseline always runs).
 - `run --lr-decay`: image models lower the learning rate to 0 along a cosine; a new diagnosis 分數不穩 (unstable)
   when train and val drop together at the end (a constant learning rate, not overfitting).
-- `count` prints each image as it goes (also when the output goes to a file).
+- `count` prints each image as it goes (also when the output goes to a file), and for a has-object model the counts,
+  objects found and false-positive groups at thresholds 0.5 / 0.9 / 0.99 from the same scan.
 - Fix: "val最好" spacing in the chosen-model line.
 
 ## 1.20261205.1103111 (v2: images)
