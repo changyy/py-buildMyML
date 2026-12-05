@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v3)
+## 1.20261205.1163547 (v3: big images)
 
 - Class imbalance: when the smallest class is under 20% of train, the main score is balanced accuracy (mean of
   per-class recall; the baseline is 1 / classes), accuracy and per-class recall are printed for every step;
