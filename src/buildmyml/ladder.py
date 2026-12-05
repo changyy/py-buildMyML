@@ -22,7 +22,9 @@ MODELS = {  # 名稱: (隱藏層, 學習率, 步數)
 
 def metric_name(targets):
     kinds = {t.kind for t in targets}
-    if kinds == {"classify"}:
+    if kinds == {"chars"}:
+        return "整串正確率（每個位置都對才算對）", True
+    if kinds <= {"classify", "chars"}:
         return "正確率", True
     if kinds == {"regress"}:
         return "MAE（平均絕對誤差，越小越好）", False
@@ -34,6 +36,8 @@ def score(t, pred, idx):
     m = t.valid()[idx]
     if not m.any():
         return None
+    if t.kind == "chars":
+        return float((pred[idx][m] == t.y[idx][m]).all(1).mean())
     if t.kind == "classify":
         return float((pred[idx][m] == t.y[idx][m]).mean())
     return float(np.abs(pred[idx][m] - t.y[idx][m]).mean())
@@ -69,6 +73,10 @@ def fmt(x, higher):
 # ---------- 0. 基準線 ----------
 
 def baseline_preds(t, tr):
+    if t.kind == "chars":
+        ok = t.y[tr][t.valid()[tr]]
+        best = [int(np.bincount(ok[:, j], minlength=len(t.classes)).argmax()) for j in range(t.length)]
+        return np.tile(best, (len(t.y), 1)), f"每個位置都猜 train 最常見的字：「{''.join(t.classes[b] for b in best)}」"
     if t.kind == "classify":
         maj = np.bincount(t.y[tr][t.y[tr] >= 0]).argmax()
         return np.full(len(t.y), maj), f"全部猜最多的「{t.classes[maj]}」"
@@ -82,6 +90,8 @@ def rule_for(col, t, tr):
     """只看一個欄位的最好規則（用 train 決定）→ (每列預測, 規則說明)。"""
     y = t.y
     valid = t.valid()
+    if t.kind == "chars" or col.type == "image":
+        return None
     if t.kind == "regress":
         if col.type not in ("category", "boolean"):
             return None
@@ -160,6 +170,7 @@ def build(width, hidden, out):
 def train_net(X, targets, tr, va, hidden, lr, steps, device, seed=0, every=50):
     import torch
     import torch.nn.functional as F
+    from .vision import decode, loss_of
     torch.manual_seed(seed)
     out = sum(t.width for t in targets)
     model = build(X.shape[1], hidden, out).to(device)
@@ -167,10 +178,10 @@ def train_net(X, targets, tr, va, hidden, lr, steps, device, seed=0, every=50):
     Xt = torch.tensor(X, dtype=torch.float32, device=device)
     ys = []
     for t in targets:
-        if t.kind == "classify":
+        if t.kind in ("classify", "chars"):
             ys.append(torch.tensor(t.y, device=device))
         else:
-            ys.append(torch.tensor(np.nan_to_num((t.y - t.mean) / t.std), dtype=torch.float32, device=device))
+            ys.append(torch.tensor((t.y - t.mean) / t.std, dtype=torch.float32, device=device))
     masks = [torch.tensor(t.valid(), device=device) for t in targets]
     tr_t, va_t = torch.tensor(tr, device=device), torch.tensor(va, device=device)
 
@@ -182,25 +193,15 @@ def train_net(X, targets, tr, va, hidden, lr, steps, device, seed=0, every=50):
             mi = m[idx]
             if not mi.any():
                 continue
-            zi, yi = z[idx][mi], y[idx][mi]
-            if t.kind == "classify" and t.width == 1:
-                total = total + F.binary_cross_entropy_with_logits(zi[:, 0], yi.float())
-            elif t.kind == "classify":
-                total = total + F.cross_entropy(zi, yi)
-            else:
-                total = total + F.mse_loss(zi[:, 0], yi)
+            total = total + loss_of(F, t, z[idx][mi], y[idx][mi])
         return total
 
     def predict(logits):
         preds, j = [], 0
         z = logits.detach().cpu().numpy()
         for t in targets:
-            zz = z[:, j:j + t.width]
+            preds.append(decode(t, z[:, j:j + t.width]))
             j += t.width
-            if t.kind == "classify":
-                preds.append((zz[:, 0] > 0).astype(int) if t.width == 1 else zz.argmax(1))
-            else:
-                preds.append(zz[:, 0] * t.std + t.mean)
         return preds
 
     curve = []
@@ -237,15 +238,21 @@ def diagnose_curve(curve, base_train, higher):
         best = min(curve, key=lambda c: c["val_loss"])
         late = best["step"] < 0.7 * last["step"]
         if gap > OVERFIT_GAP and late:
-            out.append(("過擬合", f"train {pct(last['train'])}、val {pct(last['val'])}，差 {gap * 100:.1f} 個百分點；"
-                        f"val loss 在第 {best['step']} 步最低，之後變差（模型開始背 train 的答案）",
-                        "更多資料、更小的模型、早一點停（在 val loss 最低的那一步）"))
+            detail = (f"train {pct(last['train'])}、val {pct(last['val'])}，差 {gap * 100:.1f} 個百分點；"
+                      f"val loss 在第 {best['step']} 步最低，之後變差（模型開始背 train 的答案）")
+            advice = "更多資料、更小的模型、早一點停（在 val loss 最低的那一步）"
+            if best["val"] is not None and last["val"] > best["val"] + 0.01:
+                detail += (f"。但 val 分數還從那一步的 {pct(best['val'])} 升到 {pct(last['val'])}：答錯的題目越錯越有把握"
+                           "（loss 變大），答對的題目還在變多")
+                advice = "更多資料；這裡在 val loss 最低時停，分數反而比較低"
+            out.append(("過擬合", detail, advice))
         if base_train is not None and last["train"] <= base_train + 0.02:
             out.append(("學不起來", f"連 train 都只有 {pct(last['train'])}，跟基準線 {pct(base_train)} 差不多",
                         "檢查輸入欄位和型態判斷，或調學習率"))
     k = max(1, int(len(curve) * 0.8) - 1)
     v80, vend = curve[k]["val_loss"], last["val_loss"]
-    if len(curve) >= 5 and vend < v80 * 0.99 and curve[-2]["val_loss"] > vend:
+    lowest = min(c["val_loss"] for c in curve)
+    if len(curve) >= 5 and vend < v80 * 0.99 and curve[-2]["val_loss"] > vend and vend <= lowest * 1.01:
         out.append(("還沒收斂", f"最後 20% 的步數 val loss 還在下降（{v80:.4f} → {vend:.4f}）", "加步數再練"))
     return out
 
@@ -268,7 +275,9 @@ def confusion_note(t, pred, va):
 
 # ---------- 整個階梯 ----------
 
-def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", sweep=None, cv=None, keep=()):
+def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", sweep=None, cv=None, keep=(),
+               image=None):
+    """image = {"steps", "batch", "eval_every"}：輸入裡有圖片欄位時，基準線和規則之後改走圖片的階梯（vision.py）。"""
     from .data import Target
     higher_name, higher = metric_name(targets)
     n_rows = len(next(iter(cols.values())).values)
@@ -331,7 +340,7 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
         flag = " ⚠" if name in dict(leaks) else ""
         in_use = "" if ladder == "rules" or name in inputs else "（不在輸入裡）"
         rows.append([name + flag + in_use, fmt(r_tr, higher), fmt(r_va, higher), text[:70]])
-    rep.say(table(["欄位", "train", "val", "規則"], rows), 1)
+    rep.say(table(["欄位", "train", "val", "規則"], rows) if rows else "（沒有可以單獨當規則的欄位：圖片、字串輸出不適用）", 1)
     if rule_results:
         best = next((r for r in rule_results if r[2] not in dict(leaks)), rule_results[0])
         step(f"單一欄位規則：{best[2]}", "最有力的單一線索", train=best[1], val=best[0], desc=best[3])
@@ -350,6 +359,13 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
         return outcome
     dropped = [n for n, _ in leaks if n in inputs and n not in keep]
     inputs = [c for c in inputs if c not in dropped]
+    images = [c for c in inputs if cols[c].type == "image"]
+    if images:
+        from .vision import run_image_ladder
+        if len(images) > 1:
+            rep.say(f"\n這一版一次只用一個圖片欄位：用 {images[0]}，不用 {', '.join(images[1:])}")
+        return run_image_ladder(cols, images[0], targets, tr, va, rep, device, image["steps"], image["batch"],
+                                image["eval_every"], others=[c for c in inputs if c != images[0]], base_train=b_tr)
 
     # 編碼輸入
     def encode(train_idx, quiet=False):

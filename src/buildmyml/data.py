@@ -1,9 +1,11 @@
 """資料準備：讀表、算衍生欄位、判斷型態、切分、轉成模型的數字（每個決定都回報）。"""
+import os
+
 import numpy as np
 
 from . import expr
 from .known import lookup
-from .table import Column, infer, read_table, sha256_file
+from .table import Column, chars_shape, infer, read_table, sha256_file
 
 SEED = 42
 VAL_FRAC = 0.2
@@ -36,8 +38,8 @@ def parse_types(specs):
             if ":" not in part:
                 raise DataError(f"--type 要寫成 欄位:型態，例如 pclass:category：{part}")
             k, v = (x.strip() for x in part.split(":", 1))
-            if v not in ("number", "category", "boolean", "text", "date", "id"):
-                raise DataError(f"--type {k}:{v}：型態要是 number / category / boolean / text / date / id")
+            if v not in ("number", "category", "boolean", "text", "date", "id", "image"):
+                raise DataError(f"--type {k}:{v}：型態要是 number / category / boolean / text / date / id / image")
             out[k] = v
     return out
 
@@ -54,15 +56,42 @@ def row_values(cols, n):
     return [{name: conv[name][i] for name in cols} for i in range(n)]
 
 
-def load(path, sep=None, types=None, derived=()):
-    """讀檔 → (cols, info)。derived = ['名稱 = 運算式', ...]，依序算出新欄位（後面的可以用前面的）。"""
+def _read(path, sep, limit=None):
     cols = read_table(path, sep)
     n = len(next(iter(cols.values())).values) if cols else 0
     if n == 0:
         raise DataError(f"{path}：沒有資料列")
+    if limit and limit < n:
+        for c in cols.values():
+            c.values = c.values[:limit]
+        n = limit
+    return cols, n
+
+
+def load(path, sep=None, types=None, derived=(), val=None, limit=None):
+    """讀檔 → (cols, info)。derived = ['名稱 = 運算式', ...]，依序算出新欄位（後面的可以用前面的）。
+    val = 另一個檔案當驗證集（欄位要一樣）：train 是 path 的列（limit = 只用前幾列），val 接在後面。
+    圖片欄位的相對路徑換成以各自 CSV 所在資料夾為準的完整路徑。"""
+    cols, n = _read(path, sep, limit)
     sha = sha256_file(path)
+    n_train, val_info = n, None
+    if val:
+        vcols, nv = _read(val, sep)
+        if list(vcols) != list(cols):
+            raise DataError(f"--val {val} 的欄位跟 {path} 不一樣：{', '.join(vcols)} ≠ {', '.join(cols)}")
+        for k, c in cols.items():
+            c.values = c.values + vcols[k].values
+        n += nv
+        val_info = {"file": val, "rows": nv, "sha256": sha256_file(val)}
     prepare_columns(cols, n, types, derived)
-    return cols, {"file": path, "rows": n, "sha256": sha, "known": lookup(sha)}
+    for c in cols.values():
+        if c.type == "image":
+            from .vision import resolve
+            base = os.path.dirname(os.path.abspath(path))
+            vbase = os.path.dirname(os.path.abspath(val)) if val else base
+            c.values = resolve(c.values[:n_train], base) + resolve(c.values[n_train:], vbase)
+    return cols, {"file": path, "rows": n, "train_rows": n_train, "sha256": sha, "known": lookup(sha), "val": val_info,
+                  "limit": limit}
 
 
 def prepare_columns(cols, n, types=None, derived=()):
@@ -222,6 +251,12 @@ class Target:
             self.width = 1 if len(self.classes) == 2 else len(self.classes)
             m = {k: j for j, k in enumerate(self.classes)}
             self.y = np.array([m.get(v, -1) if v is not None else -1 for v in col.values], dtype=np.int64)
+        elif col.type == "text" and chars_shape(col.values):
+            self.kind = "chars"
+            self.length, alphabet = chars_shape([col.values[i] for i in train_idx])
+            self.classes = alphabet
+            self.width = self.length * len(self.classes)
+            self.y = self._chars(col.values)
         elif col.type == "number":
             self.kind = "regress"
             x = np.array([np.nan if v is None else v for v in col.floats()], dtype=np.float64)
@@ -229,11 +264,23 @@ class Target:
             self.y = x
             self.width = 1
         else:
-            raise DataError(f"輸出欄位 {self.name} 是 {col.type}：要是類別、布林或數字（可以用 --type 或運算式轉換）")
+            raise DataError(f"輸出欄位 {self.name} 是 {col.type}：要是類別、布林、數字，或一樣長的字串"
+                            "（可以用 --type 或運算式轉換）")
+
+    def _chars(self, values):
+        """字串 → (n, 長度) 的字元編號；缺值、長度不對、train 沒看過的字元 → 整列 -1（不算分）。"""
+        m = {c: j for j, c in enumerate(self.classes)}
+        y = np.full((len(values), self.length), -1, dtype=np.int64)
+        for i, v in enumerate(values):
+            if v is not None and len(v) == self.length and all(c in m for c in v):
+                y[i] = [m[c] for c in v]
+        return y
 
     def state(self):
         st = {"name": self.name, "kind": self.kind, "width": self.width}
-        if self.kind == "classify":
+        if self.kind == "chars":
+            st["classes"], st["length"] = self.classes, self.length
+        elif self.kind == "classify":
             st["classes"] = self.classes
         else:
             st["mean"], st["std"] = self.mean, self.std
@@ -243,7 +290,9 @@ class Target:
     def from_state(cls, st):
         t = cls.__new__(cls)
         t.col, t.name, t.kind, t.width = None, st["name"], st["kind"], st["width"]
-        if t.kind == "classify":
+        if t.kind == "chars":
+            t.classes, t.length = st["classes"], st["length"]
+        elif t.kind == "classify":
             t.classes = st["classes"]
         else:
             t.mean, t.std = st["mean"], st["std"]
@@ -251,15 +300,23 @@ class Target:
 
     def encode(self, col):
         """新資料裡如果也有答案：轉成跟訓練時一樣的編號 / 數字，用來打分數。"""
+        if self.kind == "chars":
+            return self._chars(col.values)
         if self.kind == "classify":
             m = {k: j for j, k in enumerate(self.classes)}
             return np.array([m.get(v, -1) if v is not None else -1 for v in col.values], dtype=np.int64)
         return np.array([np.nan if v is None else v for v in col.floats()], dtype=np.float64)
 
     def valid(self):
+        if self.kind == "chars":
+            return (self.y >= 0).all(1)
         return self.y >= 0 if self.kind == "classify" else ~np.isnan(self.y)
 
     def describe(self):
+        if self.kind == "chars":
+            k = len(self.classes)
+            return (f"{self.length} 個字元的字串：每個位置一個分類、{k} 選 1（{''.join(self.classes)}）；"
+                    f"模型輸出 {self.length} × {k} = {self.width} 個數字")
         if self.kind == "classify":
             if self.width == 1:
                 return f"二元分類：{self.classes[0]} / {self.classes[1]}（模型輸出 1 個數字：是「{self.classes[1]}」的機率）"

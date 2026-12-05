@@ -42,17 +42,29 @@ class Registry:
         outs = []
         for t in r["targets"]:
             o = {"name": t["name"], "kind": t["kind"]}
-            if t["kind"] == "classify":
+            if t["kind"] == "chars":
+                o.update(length=t["length"], alphabet="".join(t["classes"]),
+                         probability=f'{t["name"]}_prob = chance the whole string is right; '
+                                     f'{t["name"]}_chars = each position')
+            elif t["kind"] == "classify":
                 o["classes"] = t["classes"]
                 if t["width"] == 1:
                     o["probability_of"] = t["classes"][1]
             outs.append(o)
-        cols = {e["name"]: {"type": e["type"], **({"levels": [e["ref"]] + e["levels"]} if "levels" in e else {})}
-                for e in r["encoders"]}
+        cols = {}
+        for e in r["encoders"]:
+            if e["type"] == "image":
+                cols[e["name"]] = {"type": "image", "size": e["size"], "color": "grayscale" if e["mode"] == "L" else "RGB",
+                                   "value": "an image file path on the server's machine, or a data URI "
+                                            "'data:image/png;base64,…'; other sizes are resized"}
+            else:
+                cols[e["name"]] = {"type": e["type"], **({"levels": [e["ref"]] + e["levels"]} if "levels" in e else {})}
         return {**self.summary(name), "computed": r["features"], "columns": cols, "outputs": outs,
                 "why_this_model": r.get("why"), "trained_on": r["trained_on"], "train_rows": r["train_rows"],
                 "buildmyml": r["buildmyml"],
-                "missing_values": "leave a column out (or null) and it is filled the way training did"}
+                "missing_values": "leave a column out (or null) and it is filled the way training did"
+                                  + ("; an image cannot be missing" if any(e["type"] == "image" for e in r["encoders"])
+                                     else "")}
 
     def get(self, name):
         if name not in self.models:
@@ -153,8 +165,10 @@ TOOLS = [
      "category values, computed columns, outputs (classes, which class the probability is for), how it was chosen.",
      "inputSchema": {"type": "object", "properties": {"model": {"type": "string"}}, "required": ["model"]}},
     {"name": "predict", "description": "Run a model on rows. Each row is an object {column: value}; leave out "
-     "unknown columns (they are filled the way training did). Returns one prediction per row, with probabilities "
-     "for classification; explain=true also returns each input's push for a single-output linear model.",
+     "unknown columns (they are filled the way training did). An image column takes a file path or a data URI "
+     "(data:image/png;base64,…). Returns one prediction per row, with probabilities for classification (for a "
+     "string output such as a CAPTCHA: the string, the chance it is all right, and each position's); explain=true "
+     "also returns each input's push for a single-output linear model.",
      "inputSchema": {"type": "object", "properties": {
          "model": {"type": "string"}, "rows": {"type": "array", "items": {"type": "object"}},
          "explain": {"type": "boolean"}}, "required": ["model", "rows"]}},

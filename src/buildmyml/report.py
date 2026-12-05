@@ -80,14 +80,19 @@ def markdown_report(run_dir):
     lines.append(f"# buildMyML 報告：{start.get('run', os.path.basename(run_dir))}")
     lines.append("")
     lines.append(f"- 指令：`{start.get('command', '')}`")
-    lines.append(f"- 時間：{start.get('time', '')}；buildMyML {start.get('version', '')}；device {start.get('device', '')}")
+    dev = by.get("device", [{}])[0].get("device") or start.get("device", "")
+    lines.append(f"- 時間：{start.get('time', '')}；buildMyML {start.get('version', '')}；device {dev}")
     data = by.get("data", [{}])[0]
     if data:
         known = f"（已知資料 {data['known']}）" if data.get("known") else ""
-        lines.append(f"- 資料：`{data.get('file')}`，{data.get('rows'):,} 列，sha256 `{data.get('sha256', '')[:16]}…`{known}")
+        lim = f"（--limit {data['limit']:,}）" if data.get("limit") else ""
+        lines.append(f"- 資料：`{data.get('file')}`，{data.get('rows'):,} 列{lim}，sha256 `{data.get('sha256', '')[:16]}…`{known}")
+    for v in by.get("val_file", []):
+        lines.append(f"- 驗證集：`{v['file']}`，{v['rows']:,} 列，sha256 `{v['sha256'][:16]}…`")
     split = by.get("split", [{}])[0]
     if split:
-        lines.append(f"- 切分：train {split['train']:,} / val {split['val']:,}（seed {split['seed']}）")
+        how = f"seed {split['seed']}" if split.get("seed") is not None else "val 是另一個檔案"
+        lines.append(f"- 切分：train {split['train']:,} / val {split['val']:,}（{how}）")
     for t in by.get("targets", []):
         lines.append(f"- 輸出：{', '.join(f'`{x}`' for x in t['names'])}")
     for f in by.get("features", []):
@@ -98,11 +103,18 @@ def markdown_report(run_dir):
         lines.append("## 每一步")
         lines.append("")
         rows = []
+        image = any("images_per_s" in s for s in steps)
         for s in steps:
-            rows.append([s["n"], s["name"], f"{s['params']:,}" if s.get("params") else "—", pct(s.get("train")), pct(s.get("val")),
-                         f"{s['cv_mean']:.1%}（{s['cv_min']:.1%}–{s['cv_max']:.1%}）" if s.get("cv_mean") is not None else "—",
-                         f"{s['seconds']:.2f}" if s.get("seconds") is not None else "—"])
-        lines.append(table(["#", "做什麼", "參數", "train", "val", "5-fold 平均（範圍）", "秒"], rows))
+            row = [s["n"], s["name"], f"{s['params']:,}" if s.get("params") else "—", pct(s.get("train")), pct(s.get("val"))]
+            if image:
+                ch = [d.get("per_char") for d in (s.get("detail") or {}).values()]
+                row += [pct(ch[0]) if ch else "—", f"{s['images_per_s']:,}" if s.get("images_per_s") else "—"]
+            else:
+                row.append(f"{s['cv_mean']:.1%}（{s['cv_min']:.1%}–{s['cv_max']:.1%}）" if s.get("cv_mean") is not None else "—")
+            row.append(f"{s['seconds']:.2f}" if s.get("seconds") is not None else "—")
+            rows.append(row)
+        head = ["#", "做什麼", "參數", "train", "val"] + (["val 單字元", "張/秒"] if image else ["5-fold 平均（範圍）"]) + ["秒"]
+        lines.append(table(head, rows))
         lines.append("")
         lines.append(f"指標：{steps[0].get('metric', '')}")
         lines.append("")

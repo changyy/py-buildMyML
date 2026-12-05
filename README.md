@@ -14,13 +14,14 @@ Most AutoML tools hand you the best model and a score. buildMyML is for learning
 It runs on a Mac (CPU or Apple GPU) or any machine with PyTorch. Reports are in Traditional Chinese for now; the
 design notes (also in Chinese) are in [docs/DESIGN.md](docs/DESIGN.md).
 
-> **Status: v1 (tabular data), pre-release.** Image columns (v2) and counting in aerial images (v3) are planned.
+> **Status: v2 — tables and images, pre-release.** Counting animals in aerial images (v3) is planned.
 
 ## Installation
 
 ```bash
 pip install buildMyML        # or: uv tool install buildMyML
 buildmyml doctor             # python / torch / cpu | mps | cuda check
+pip install 'buildMyML[captcha]'   # only for `buildmyml make captcha`
 ```
 
 ## Try it: Titanic survival
@@ -111,12 +112,77 @@ buildmyml skill install                                          # Claude Code s
 `GET /models` lists the loaded models, `GET /models/<name>` describes the inputs (types, known category values,
 computed columns) and outputs; several run folders can be served at once. Only the Python standard library is used.
 
+## Images: read your own CAPTCHAs (v2)
+
+A column of image paths makes it an image task; an answer column of equal-length strings is predicted one position
+at a time. Make a reproducible set — the same seed gives the same images (the `captcha` package's unseedable
+`secrets` calls are swapped for a seeded generator), and fingerprints of the answers and the pixels are printed:
+
+```bash
+buildmyml make captcha train --count 100000 --seed 1     # train/labels.csv (image,text) + train/images/
+buildmyml make captcha val --count 2000 --seed 2
+buildmyml run train/labels.csv --target text --val val/labels.csv --limit 10000 --steps 7800 --name captcha_10k
+```
+
+```
+[輸出] text：4 個字元的字串：每個位置一個分類、36 選 1（0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ）；模型輸出 4 × 36 = 144 個數字
+[4] CNN：1×60×160 → 4 層（3×3 卷積 32 / 64 / 128 / 128 → 每層長寬減半）→ 128×3×10 → 輸出
+  參數 793,712　train 99.8%　val 62.2%　581.9 秒（mps，每秒 1,716 張）
+  text：單字元 87.1%、整串 62.2%（單字元的 4 次方 = 57.4%；各位置 95.5% / 80.1% / 79.5% / 93.2%）
+  最常錯（1,036 / 8,000 個字元錯）：0→O 69、O→0 56、D→0 12、X→K 9、0→D 8、1→7 8、M→W 7、I→Z 7
+```
+
+The ladder for images is baseline → linear (one weight per pixel) → MLP 512×2 → CNN, in mini-batches with a learning
+curve every 500 steps. Validation full-string accuracy on an Apple M1 Pro GPU (MPS), 7,800 steps of 128 images:
+
+| Model | 1,000 images | 10,000 | 100,000 | Seconds (MPS) |
+|---|---|---|---|---|
+| linear, 1.4 M parameters | 0.1% | 0.1% | 1.1% | 16–17 |
+| MLP 512×2, 5.3 M | 0.0% | 0.8% | 9.0% | 40–53 |
+| CNN, 0.8 M | 4.3% | 62.2% | 89.8% | 582–592 |
+| CNN in the hand-written experiment | 4.3% | 62.2% | 89.9% | 583–594 |
+
+With the same images, models, sampling order and seeds, the results match the hand-written PyTorch experiment the
+tool was built from: identical at 1k and 10k, one string out of 2,000 apart at 100k (GPU floating-point order).
+With 1,000 images every model scores 100% on train — the linear model and the MLP learn the answers by heart.
+
+Use it — one image, a CSV of them, Python, the HTTP API or MCP (paths, or `data:image/png;base64,…`):
+
+```bash
+buildmyml predict runs/captcha_10k --row "image=val/images/000000.png" --row "image=val/images/000001.png"
+```
+
+```
+| image | → text | 機率（整串） |
+|---|---|---|
+| val/images/000000.png | S22N | 0.998 |
+| val/images/000001.png | 114E | 0.9926 |
+```
+
+(The first one is really `S2IN` — a confident mistake; `text_chars` in `--json` gives each position's probability.)
+
+### On a Colab GPU, from the terminal
+
+```bash
+uv tool install google-colab-cli && colab usage        # once: sign in
+buildmyml colab run --gpu L4,A100 --retry-for 2h \
+    --make "captcha train --count 100000 --seed 1" --make "captcha val --count 2000 --seed 2" \
+    -- train/labels.csv --target text --val val/labels.csv --steps 7800 --name captcha_100k
+```
+
+Everything for `run` goes after `--`. GPUs are tried in order, in rounds until `--retry-for` runs out (a failed start
+costs nothing); the VM is always stopped, also when the connection is lost; the run folder (report, events, model)
+comes back to `runs/<name>/`. `--upload PATH` sends your own files instead, `--wheel auto` installs this checkout,
+`--dry-run` only writes the job. Compute units before and after are recorded in `runs/<name>.colab_record.json`.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `inspect FILE [--target COL]` | column types with reasons, missing values, examples; with a target, single-column rules and leakage checks |
-| `run FILE --target COL [...]` | baseline → rules → linear → MLP, with diagnoses; results in `runs/<name>/` |
+| `run FILE --target COL [...]` | baseline → rules → linear → MLP (→ CNN for an image column), with diagnoses; results in `runs/<name>/` |
+| `make captcha DIR --count N --seed S` | reproducible CAPTCHA images + `labels.csv`, with fingerprints |
+| `colab run --gpu L4,A100 [...] -- RUN-ARGS` | the same `run` on a Colab GPU via the Colab CLI; results back in `runs/<name>/` |
 | `guess NAME` | write your predictions first (time-stamped); `run --name NAME` then compares them with the results |
 | `predict RUN FILE` / `--row` | use a trained model on new rows; `--explain` for a linear model's per-column push |
 | `serve RUN...` / `mcp RUN...` | the model as an HTTP JSON API / an MCP server for AI assistants |
@@ -128,7 +194,8 @@ computed columns) and outputs; several run folders can be served at once. Only t
 Useful `run` options: `--features a,b` (only these inputs), `--feature "name = expression"` (computed input,
 repeatable), `--target "a, b"` (several outputs, one head each) or `--target "name = expression"`,
 `--type col:category` (override a type guess), `--drop`, `--keep` (keep a suspected leak), `--ladder all`,
-`--sweep "lr=0.01,0.001 hidden=16,64"`, `--cv on|off`, `--device auto|cpu|mps|cuda`.
+`--sweep "lr=0.01,0.001 hidden=16,64"`, `--cv on|off`, `--device auto|cpu|mps|cuda`, `--val FILE` (a separate
+validation file), `--limit N` (first N rows); for images `--steps`, `--batch`, `--eval-every`.
 
 Expressions are parsed, not executed: arithmetic, comparisons, `and`/`or`/`not`, `x if cond else y`, and the
 functions `log sqrt abs round min max clip bin extract contains len lower upper number text missing`.
@@ -138,7 +205,7 @@ functions `log sqrt abs round min max clip bin extract contains len lower upper 
 | Version | Adds | Checked against |
 |---|---|---|
 | v1 | CSV/TSV, type guessing, column expressions, multiple outputs, model ladder, diagnoses, parameter sweeps, reports; CPU / MPS; saved models with `predict`, `serve` (HTTP), `mcp`, Claude Code skill (1.1) | Titanic survival: with the same split and the same ten features built by expressions, it reproduces a hand-written PyTorch experiment (validation: logistic regression 76.7%, MLP-16 80.2%) |
-| v2 | image-path columns (CNN), multi-character outputs, `colab run --gpu L4 / A100` | self-generated CAPTCHAs |
+| v2 | image columns (linear → MLP → CNN), equal-length string outputs, `--val` / `--limit`, `make captcha`, `colab run --gpu L4 / A100`, image models in predict / serve / mcp | self-generated CAPTCHAs: CNN results equal the hand-written experiment (1k / 10k / 100k images) |
 | v3 | tiling large images, point annotations, density-map counting | counting animals in public aerial imagery |
 
 ## Install (development)

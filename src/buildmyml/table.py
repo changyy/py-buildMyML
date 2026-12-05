@@ -11,7 +11,9 @@ DATE_RE = re.compile(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}([ T]\d{1,2}:\d{2}(:\d{2})?)?
 ID_NAME_RE = re.compile(r"(^|_)(id|key|uuid)$|編號", re.I)
 CATEGORY_MAX = 30          # 種類數 ≤ 30
 CATEGORY_FRAC = 0.05       # 或 ≤ 列數的 5%
-TYPES = ("number", "category", "boolean", "text", "date", "id")
+TYPES = ("number", "category", "boolean", "text", "date", "id", "image")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff")
+CHARS_MAX_LEN, CHARS_MAX_ALPHABET = 32, 100   # 固定長度的字串可以當「每個位置一個分類」的輸出
 
 
 def is_missing(v):
@@ -84,7 +86,11 @@ def infer(col, n_rows, forced=None):
     lower = {v.lower() for v in uniq}
     n_num = sum(to_float(v) is not None for v in vals)
     small = col.n_unique <= CATEGORY_MAX or col.n_unique <= CATEGORY_FRAC * n_rows
-    if any(lower <= s for s in BOOL_SETS) and len(lower) == 2:
+    if sum(v.lower().endswith(IMAGE_EXT) or v.startswith("data:image/") for v in vals) >= 0.95 * n:
+        exts = sorted({os.path.splitext(v)[1].lower() for v in vals[:200] if not v.startswith("data:")})
+        col.type, col.reason = "image", (f"95% 以上的值是圖檔（{' '.join(exts) or 'data URI'}）："
+                                         "讀成像素當輸入（相對路徑以 CSV 所在的資料夾為準）")
+    elif any(lower <= s for s in BOOL_SETS) and len(lower) == 2:
         col.type, col.reason = "boolean", f"只有兩種值：{' / '.join(sorted(uniq))}"
     elif n_num >= 0.95 * n:
         all_int = all(float(v).is_integer() for v in vals if to_float(v) is not None)
@@ -106,4 +112,20 @@ def infer(col, n_rows, forced=None):
     else:
         col.type, col.reason = "text", (f"{col.n_unique:,} 種不同的字串，幾乎每列都不一樣：不直接當輸入，"
                                         "可以用 extract / contains / len 取出特徵")
+        fixed = chars_shape(vals)
+        if fixed:
+            col.reason += (f"；長度都是 {fixed[0]}、共 {len(fixed[1])} 種字元：當輸出時變成 {fixed[0]} 個位置、"
+                           f"每個位置 {len(fixed[1])} 選 1")
     return col
+
+
+def chars_shape(vals):
+    """全部一樣長（≤ 32）、字元種類 ≤ 100 的字串 → (長度, 字元表)，否則 None。"""
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return None
+    n = len(vals[0])
+    if not 1 <= n <= CHARS_MAX_LEN or any(len(v) != n for v in vals):
+        return None
+    alphabet = sorted(set("".join(vals)))
+    return (n, alphabet) if len(alphabet) <= CHARS_MAX_ALPHABET else None

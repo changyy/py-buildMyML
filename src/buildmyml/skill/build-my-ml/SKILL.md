@@ -1,6 +1,6 @@
 ---
 name: build-my-ml
-description: Learn machine learning step by step on a CSV/TSV with the `buildmyml` CLI — inspect columns and leakage, write predictions first, climb baseline → rules → linear → MLP with diagnoses, then use the saved model (predict, HTTP API, MCP). Use when someone wants to learn ML on their own table, asks why a model scores what it does, wants to try computed columns or parameter sweeps, or wants to call a trained buildMyML model from code or an assistant.
+description: Learn machine learning step by step on a CSV/TSV with the `buildmyml` CLI — inspect columns and leakage, write predictions first, climb baseline → rules → linear → MLP (→ CNN for an image column) with diagnoses, then use the saved model (predict, HTTP API, MCP). Use when someone wants to learn ML on their own table or images (e.g. a CAPTCHA reader), asks why a model scores what it does, wants to try computed columns or parameter sweeps, run on a Colab GPU, or call a trained buildMyML model from code or an assistant.
 ---
 
 # buildMyML: learning machine learning on your own table
@@ -31,6 +31,28 @@ means and what it tries next; read that output with the user and explain it. Ans
    - `buildmyml predict runs/NAME --row "sex=female, age=8, pclass=3" --explain` → one row, and for a linear model
      how far each input pushed it
    - Python: `import buildmyml; buildmyml.load("runs/NAME").predict([{"sex": "female", "age": 8}])`
+
+## Images (v2): a column of image paths
+
+A table whose column holds image file paths (relative to the CSV) becomes an image task; a fixed-length string
+output (e.g. a 4-character CAPTCHA) is predicted one position at a time.
+
+- Own data, reproducible: `buildmyml make captcha train --count 100000 --seed 1` and
+  `buildmyml make captcha val --count 2000 --seed 2` (needs `pip install captcha`); it prints fingerprints for the
+  answers and the pixels separately — the same answers with different pixels means the same random draws rendered
+  differently (fonts / Pillow on another machine)
+- `buildmyml run train/labels.csv --target text --val val/labels.csv --limit 10000 --steps 7800`
+  - ladder: baseline → linear (one weight per pixel) → MLP 512×2 → CNN; mini-batches with a learning curve every
+    `--eval-every` steps; scores are full-string accuracy, plus per-character, per-position and the most common confusions
+  - explain why the CNN wins with fewer parameters (shared 3×3 filters: a stroke is the same wherever it is), why
+    1k images overfit (train 100%, val far lower), why more images help
+  - a few-valued short code is guessed as category; `--type col:text` makes it per-position
+- `buildmyml predict runs/NAME --row "image=val/images/000000.png"` → the string, the chance it is all right, each
+  position's probability; the API and MCP also take `data:image/png;base64,…`
+- GPU on Colab from the terminal (needs the Colab CLI and compute units; ask before spending them):
+  `buildmyml colab run --gpu L4,A100 --retry-for 2h --make "captcha train --count 100000 --seed 1" --make "captcha val --count 2000 --seed 2" -- train/labels.csv --target text --val val/labels.csv`
+  - everything for `run` goes after `--`; `--dry-run` writes the job only; failed GPU starts cost nothing; the VM is
+    always stopped; results come back to `runs/NAME/`
 
 ## Expressions (`--feature`, `--target "name = expr"`)
 

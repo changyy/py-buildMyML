@@ -61,7 +61,7 @@ def prepare(a, rep):
     derived_f = list(getattr(a, "feature", None) or [])
     try:
         types = data.parse_types(a.type)
-        cols, info = data.load(a.file, a.sep, types, derived_f + derived_t)
+        cols, info = data.load(a.file, a.sep, types, derived_f + derived_t, val=a.val, limit=a.limit)
     except (data.DataError, OSError) as e:
         fail(str(e))
     tnames = [s.split("=", 1)[0].strip() if "=" in s else s for s in tspecs]
@@ -69,12 +69,17 @@ def prepare(a, rep):
         if t not in cols:
             fail(f"沒有輸出欄位 {t}（有：{', '.join(cols)}）")
     known = info["known"]
-    rep.event("data", file=os.path.basename(a.file), rows=info["rows"], sha256=info["sha256"],
+    rep.event("data", file=os.path.basename(a.file), rows=info["train_rows"], sha256=info["sha256"], limit=a.limit,
               known=known and known["name"],
               columns={c.name: {"type": c.type, "reason": c.reason, "missing": c.n_missing, "unique": c.n_unique,
                                 "derived_from": c.derived_from} for c in cols.values()})
     n_orig = len(cols) - len(derived_f) - len(derived_t)
-    rep.say(f"[資料] {os.path.basename(a.file)}：{info['rows']:,} 列 × {n_orig} 欄　sha256 {info['sha256'][:16]}…")
+    lim = f"（--limit：只用前 {info['train_rows']:,} 列）" if a.limit else ""
+    rep.say(f"[資料] {os.path.basename(a.file)}：{info['train_rows']:,} 列{lim} × {n_orig} 欄　sha256 {info['sha256'][:16]}…")
+    if info["val"]:
+        v = info["val"]
+        rep.say(f"[驗證集] {v['file']}：{v['rows']:,} 列　sha256 {v['sha256'][:16]}…（--val：拿另一個檔案當考題，不再隨機切分）")
+        rep.event("val_file", file=os.path.basename(v["file"]), rows=v["rows"], sha256=v["sha256"])
     if known:
         rep.say(f"已知教學資料「{known['name']}」：{known['what']}", 1)
         rep.say(f"來源 {known['source']}　使用條件 {known['terms']}", 1)
@@ -87,7 +92,23 @@ def prepare(a, rep):
     for c in cols.values():
         if c.derived_from:
             rep.say(f"{c.name} = {c.derived_from}", 1)
+        if c.type == "image":
+            from .vision import ImageEncoder
+            try:
+                size, mode = ImageEncoder.probe(next(v for v in c.values if v is not None))
+                rep.say(f"{c.name}：第一張圖 {size[0]}×{size[1]} {'灰階' if mode == 'L' else '彩色'}"
+                        f"（{next(v for v in c.values if v is not None)}）", 1)
+            except (OSError, StopIteration) as e:
+                rep.say(f"⚠ {c.name}：打不開第一張圖（{e}）；相對路徑以 CSV 所在的資料夾為準", 1)
     return cols, info, tnames
+
+
+def split_rows(a, info):
+    from .data import split
+    import numpy as np
+    if info["val"]:
+        return np.arange(info["train_rows"]), np.arange(info["train_rows"], info["rows"])
+    return split(info["rows"], a.seed)
 
 
 def choose_inputs(a, cols, tnames, rep):
@@ -135,7 +156,7 @@ def cmd_inspect(a):
     if not tnames:
         rep.say("\n加上 --target 欄位，會順便用每一欄單獨猜答案，檢查資料洩漏")
         return
-    tr, va = split(info["rows"], a.seed)
+    tr, va = split_rows(a, info)
     targets = [Target(cols[t], tr) for t in tnames]
     for t in targets:
         rep.say(f"\n[輸出] {t.name}：{t.describe()}")
@@ -156,7 +177,7 @@ def parse_sweep(spec):
     return out
 
 
-def pick_device(a, n_rows, width, rep):
+def pick_device(a, n_rows, width, rep, image=False):
     import torch
     if a.device != "auto":
         if a.device == "mps" and not torch.backends.mps.is_available():
@@ -165,6 +186,11 @@ def pick_device(a, n_rows, width, rep):
             fail("這台機器沒有 CUDA")
         rep.say(f"device {a.device}（你指定的）", 1)
         return a.device
+    if image:
+        dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        rep.say(f"device {dev}：圖片模型（特別是 CNN）每一步的計算量大，GPU 划算" +
+                ("；這台沒有 GPU，CNN 會很慢（可以先用 --limit、--steps 試小一點）" if dev == "cpu" else ""), 1)
+        return dev
     if n_rows * max(width, 1) < 5_000_000:
         rep.say(f"device cpu：資料小（{n_rows:,} 列 × {width} 個欄位），每一步的計算量太小，"
                 "搬到 GPU 的固定成本會比計算本身大（要比較：buildmyml bench）", 1)
@@ -175,7 +201,7 @@ def pick_device(a, n_rows, width, rep):
 
 
 def cmd_run(a):
-    from .data import Target, split, split_list
+    from .data import DataError, Target, split_list
     from .ladder import run_ladder
     from .guess import compare_predictions
     from .report import Reporter, markdown_report, now
@@ -191,21 +217,40 @@ def cmd_run(a):
     rep.event("start", run=name, time=now(), version=__version__,
               command="buildmyml " + " ".join(shlex.quote(x) for x in (a.argv or [])), device=a.device)
     cols, info, tnames = prepare(a, rep)
-    tr, va = split(info["rows"], a.seed)
-    rep.say(f"\n[切分] 固定 seed {a.seed} 打亂，train {len(tr):,} 列 / val {len(va):,} 列")
+    tr, va = split_rows(a, info)
+    if info["val"]:
+        rep.say(f"\n[切分] train = {os.path.basename(a.file)} 的 {len(tr):,} 列 / val = --val 檔案的 {len(va):,} 列")
+    else:
+        rep.say(f"\n[切分] 固定 seed {a.seed} 打亂，train {len(tr):,} 列 / val {len(va):,} 列")
     rep.say("為什麼：val 的答案模型練的時候完全不看，最後拿來打分數；只看 train 分數會被「背答案」騙", 1)
-    rep.event("split", train=len(tr), val=len(va), seed=a.seed)
-    targets = [Target(cols[t], tr) for t in tnames]
+    rep.event("split", train=len(tr), val=len(va), seed=None if info["val"] else a.seed)
+    try:
+        targets = [Target(cols[t], tr) for t in tnames]
+    except DataError as e:
+        fail(str(e))
     for t in targets:
         rep.say(f"[輸出] {t.name}：{t.describe()}")
     rep.event("targets", names=tnames, kinds=[t.kind for t in targets])
     inputs = choose_inputs(a, cols, tnames, rep)
-    device = pick_device(a, info["rows"], len(inputs), rep)
+    image = any(cols[c].type == "image" for c in inputs)
+    device = pick_device(a, info["rows"], len(inputs), rep, image=image)
+    rep.event("device", device=device)
     cv = info["rows"] < 5000 if a.cv == "auto" else a.cv == "on"
-    if cv:
+    if image and cv:
+        cv = False
+        rep.say("圖片模型不跑 5-fold（每個模型要練 5 次太久）：只看 val；val 小時差幾個百分點不可靠", 1)
+    elif cv:
         rep.say("資料少於 5,000 列：每個模型另外跑 5-fold 交叉驗證（val 換 5 種切法，報平均和範圍）", 1)
-    out = run_ladder(cols, inputs, targets, tr, va, rep, device=device, ladder=a.ladder,
-                     sweep=parse_sweep(a.sweep), cv=cv, keep=set(split_list(a.keep)))
+    steps = a.steps or max(2000, min(8000, round(10 * len(tr) / a.batch)))
+    if image and not a.steps:
+        rep.say(f"步數：{steps:,}（約 10 個 epoch，限制在 2,000–8,000 步；要改：--steps）", 1)
+    try:
+        out = run_ladder(cols, inputs, targets, tr, va, rep, device=device, ladder=a.ladder,
+                         sweep=parse_sweep(a.sweep), cv=cv, keep=set(split_list(a.keep)),
+                         image={"steps": steps, "batch": a.batch, "eval_every": a.eval_every})
+    except DataError as e:
+        rep.close()
+        fail(str(e))
     if out["chosen"]:
         save_model(a, run_dir, out, cols, tnames, targets, info, len(tr), rep)
     if had_predictions:
@@ -230,6 +275,7 @@ def save_model(a, run_dir, out, cols, tnames, targets, info, n_train, rep):
             todo += [n for n in feats[c][1] if n not in needs]
         needs.add(c)
     ch = out["chosen"]
+    arch = out.get("arch") or {"kind": "table"}
     order = [c for c in out["inputs"] if c not in feats] + sorted(n for n in needs if n not in feats)
     needs_list = list(dict.fromkeys(order))   # 原始欄位，照輸入的順序（範例和 API 說明都用這個順序）
     extra = {"features": {k: v[0] for k, v in feats.items()},
@@ -237,11 +283,13 @@ def save_model(a, run_dir, out, cols, tnames, targets, info, n_train, rep):
              "source_columns": [c.name for c in cols.values() if not c.derived_from],
              "needs": needs_list, "sep": a.sep,
              "val": ch["val"], "cv": ch["cv"], "train_rows": n_train, "why": ch["why"]}
-    d = save(run_dir, ch["model"], ch["name"], ch["hidden"], out["encs"], targets, out["inputs"], info, extra)
+    d = save(run_dir, ch["model"], ch["name"], ch["hidden"], out["encs"], targets, out["inputs"], info, extra, arch)
     rep.event("model_saved", path=d, name=ch["name"])
     rep.say(f"[模型] 存在 {d}/：{ch['name']}，用 train 的 {n_train:,} 列練的（val 分數就是它的成績）", 1)
     rep.say("model.pt 是權重；recipe.json 記下怎麼把一列原始資料變成模型的數字（型態、運算式、train 的平均和類別）", 2)
     ex = ", ".join(f"{c}=…" for c in needs_list[:3])
+    if arch["kind"] == "image":
+        ex = f"{needs_list[0]}=圖檔.png"
     rep.say(f"用法：buildmyml predict {run_dir} 新資料.csv　或　buildmyml predict {run_dir} --row '{ex}'", 2)
 
 
@@ -252,6 +300,35 @@ def cmd_report(a):
     if not os.path.exists(os.path.join(a.run, "events.jsonl")):
         fail(f"{a.run} 裡沒有 events.jsonl")
     print(markdown_report(a.run))
+
+
+def cmd_make(a):
+    from .makedata import make_captcha
+    try:
+        w, h = (int(x) for x in a.size.lower().split("x"))
+    except ValueError:
+        fail(f"--size 要寫成 寬x高，例如 160x60：{a.size}")
+    if os.path.exists(os.path.join(a.out, "labels.csv")):
+        fail(f"{a.out}/labels.csv 已經存在：換一個資料夾，或先刪掉")
+    make_captcha(a.out, a.count, a.seed, a.length, a.charset, w, h, a.workers)
+    print(f"\n下一步：buildmyml inspect {a.out}/labels.csv --target text")
+
+
+def cmd_colab(a):
+    from . import colab
+    if a.action == "usage":
+        ok, text = colab.usage()
+        print(text)
+        sys.exit(0 if ok else 1)
+    args = list(a.run_args or [])
+    if args[:1] == ["run"]:
+        args = args[1:]
+    if a.args or not args:   # 沒有 -- 就不開機：避免把 colab 的選項（例如 --dry-run）誤當成 run 的參數
+        fail("run 的參數要放在 -- 後面，例如：buildmyml colab run --gpu L4 -- data.csv --target y")
+    rc = colab.run(args, gpu=a.gpu, make=a.make or [], uploads=a.upload or [], wheel=a.wheel,
+                   retry_for=a.retry_for, retry_every=a.retry_every, dry_run=a.dry_run)
+    if rc:
+        sys.exit(rc)
 
 
 def cmd_guess(a):
@@ -286,26 +363,31 @@ def cmd_predict(a):
         n = len(next(iter(cols.values())).values) if cols else 0
         rows = [{c: cols[c].values[i] for c in cols} for i in range(n)]
     try:
-        results, notes, pcols = m.predict(rows, explain=a.explain)
+        base = os.path.dirname(os.path.abspath(a.file)) if a.file else os.getcwd()
+        results, notes, pcols = m.predict(rows, explain=a.explain, base_dir=base)
     except Exception as e:  # noqa: BLE001 - 運算式或欄位問題：講清楚是哪裡
         fail(f"預測失敗：{e}")
     if a.json:
         print(json.dumps({"model": m.recipe["model"], "notes": notes, "results": results}, ensure_ascii=False, indent=1))
         return
     r = m.recipe
-    print(f"[模型] {a.run}：{r['model']}（val {pct(r['val']) if r['targets'][0]['kind'] == 'classify' else r['val']}，"
+    print(f"[模型] {a.run}：{r['model']}（val {pct(r['val']) if r['targets'][0]['kind'] in ('classify', 'chars') else r['val']}，"
           f"buildMyML {r['buildmyml']}）")
     for note in notes:
         print(f"  ⚠ {note}")
-    outs = [k for k in results[0] if not k.startswith("_")] if results else []
+    outs = [k for k in results[0] if not k.startswith("_") and not k.endswith("_chars")] if results else []
     shown = [c for c in r["needs"] if c in header][:6]
     def label(k):
         if k.endswith("_prob"):
             t = next(t for t in m.targets if t.name == k[:-5])
-            return f"機率（{t.classes[1]}）" if t.width == 1 else "機率"
+            if t.kind == "chars":
+                return "機率（整串）"
+            return f"機率（{t.classes[1]}）" if t.kind == "classify" and t.width == 1 else "機率"
         return f"→ {k}"
-    print(table(shown + [label(k) for k in outs], [[row.get(c, "") or "" for c in shown] + [res[k] for k in outs]
-                               for row, res in list(zip(rows, results))[:a.show]]))
+    answers = [t.name for t in m.targets if t.name in header]   # 檔案裡也有答案：放在預測旁邊對照
+    print(table(shown + [f"答案 {k}" for k in answers] + [label(k) for k in outs],
+                [[row.get(c, "") or "" for c in shown + answers] + [res[k] for k in outs]
+                 for row, res in list(zip(rows, results))[:a.show]]))
     if len(rows) > a.show:
         print(f"（只印前 {a.show} 列，共 {len(rows):,} 列）")
     if a.explain:
@@ -322,7 +404,7 @@ def cmd_predict(a):
         from .table import sha256_file
         same = sha256_file(a.file) == r["trained_on"]["sha256"]
     for name, (metric, val, cnt) in m.score(pcols, results).items():
-        shown_v = pct(val) if metric == "正確率" else f"{val:.4g}"
+        shown_v = pct(val) if "正確率" in metric else f"{val:.4g}"
         print(f"\n這份資料也有答案「{name}」：{metric} {shown_v}（{cnt:,} 列）")
         if same:
             print(f"  ⚠ 這就是訓練用的那個檔案：其中 {r['train_rows']:,} 列模型練過（等於看過答案），這個分數會偏高；"
@@ -388,6 +470,8 @@ def build_parser():
         sp.add_argument("--feature", action="append", help="算出來的輸入欄位：'名稱 = 運算式'（可重複）")
         sp.add_argument("--target", action="append", help="輸出欄位：一個、逗號分隔多個，或 '名稱 = 運算式'")
         sp.add_argument("--seed", type=int, default=42, help="切分 train / val 的 seed")
+        sp.add_argument("--val", default=None, help="另一個 CSV / TSV 當驗證集（欄位要一樣），不再隨機切分")
+        sp.add_argument("--limit", type=int, default=None, help="只用檔案的前 N 列（例如 1 千 / 1 萬 / 10 萬張圖比較）")
 
     sp = sub.add_parser("inspect", help="look at a CSV/TSV: types with reasons, missing values; with --target, leakage checks")
     data_args(sp)
@@ -402,9 +486,35 @@ def build_parser():
     sp.add_argument("--sweep", default=None, help="參數比較，例如 'lr=0.01,0.001 hidden=16,64'")
     sp.add_argument("--cv", choices=["auto", "on", "off"], default="auto", help="5-fold 交叉驗證（auto：少於 5,000 列才跑）")
     sp.add_argument("--device", default="auto", help="auto | cpu | mps | cuda")
+    sp.add_argument("--steps", type=int, default=None, help="圖片模型：訓練幾步（預設約 10 個 epoch，2,000–8,000 步）")
+    sp.add_argument("--batch", type=int, default=128, help="圖片模型：每步幾張")
+    sp.add_argument("--eval-every", type=int, default=500, help="圖片模型：每幾步量一次 train / val（學習曲線）")
     sp.add_argument("--name", default=None, help="結果資料夾名稱（預設 檔名-時間）")
     sp.add_argument("--runs", default="runs", help="結果放在哪個資料夾")
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("make", help="make a dataset of your own: captcha images + labels.csv (reproducible from a seed)")
+    sp.add_argument("kind", choices=["captcha"])
+    sp.add_argument("out", help="輸出資料夾（labels.csv + images/）")
+    sp.add_argument("--count", type=int, default=10_000)
+    sp.add_argument("--seed", type=int, default=1)
+    sp.add_argument("--length", type=int, default=4, help="每張幾個字元")
+    sp.add_argument("--charset", default="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    sp.add_argument("--size", default="160x60", help="寬x高")
+    sp.add_argument("--workers", type=int, default=None)
+    sp.set_defaults(func=cmd_make)
+
+    sp = sub.add_parser("colab", help="the same `run` on a Colab GPU (L4 / A100) from the terminal, via the Colab CLI")
+    sp.add_argument("action", choices=["run", "usage"])
+    sp.add_argument("--gpu", default="L4", help="T4 | L4 | A100 | H100；逗號分隔依序試，例如 L4,A100")
+    sp.add_argument("--retry-for", default="0", help="拿不到 GPU 時持續重試多久（30m、2h；預設不重試）；等待不計費")
+    sp.add_argument("--retry-every", default="5m", help="每一輪之間等多久")
+    sp.add_argument("--make", action="append", help="先在 VM 上產生資料：'captcha train --count 100000 --seed 1'（可重複）")
+    sp.add_argument("--upload", action="append", help="把本機的檔案或資料夾（相對路徑）傳到 VM 的同一個位置（可重複）")
+    sp.add_argument("--wheel", default=None, help="auto：用這台的原始碼打包安裝（還沒上 PyPI 的版本）；或 wheel 檔路徑")
+    sp.add_argument("--dry-run", action="store_true", help="只產生 job.py，不開機、不花運算單元")
+    sp.add_argument("args", nargs="*", help="-- 之後是 run 的參數（檔案、--target …）；一定要有 --")
+    sp.set_defaults(func=cmd_colab)
 
     sp = sub.add_parser("guess", help="write down your guesses before a run; the run compares them with the results")
     sp.add_argument("name", help="之後 run --name 用的名字")
@@ -453,8 +563,13 @@ def build_parser():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    run_args = None
+    if argv[:1] == ["colab"] and "--" in argv:   # colab run 的選項在 -- 前面，run 自己的參數在後面
+        k = argv.index("--")
+        argv, run_args = argv[:k], argv[k + 1:]
     a = build_parser().parse_args(argv)
     a.argv = argv
+    a.run_args = run_args
     a.func(a)
 
 

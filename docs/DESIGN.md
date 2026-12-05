@@ -15,7 +15,7 @@
 5. **不自作聰明到看不懂**：每個自動決定都可以用參數覆寫，而且回報裡會寫「要改的話用哪個參數」
 6. **保護主機**：用 MPS 時設記憶體上限、監看系統剩餘記憶體，寧可停掉訓練，也不讓整台機器卡死
 
-## 指令（v1）
+## 指令
 
 ```bash
 buildmyml inspect titanic3.csv                       # 只看資料：每欄的型態判斷、缺值、種類數、範例值、洩漏警告
@@ -35,6 +35,10 @@ buildmyml serve runs/<run> [runs/<run2> ...]         # HTTP JSON API：POST /mod
 buildmyml mcp runs/<run> [...]                       # MCP server（stdio），給 AI 助理呼叫
 buildmyml skill install [--user]                     # Claude Code skill
 buildmyml report runs/<run>                          # markdown 報告：只用這次執行的數字
+buildmyml make captcha train --count 100000 --seed 1 # v2：自己產生驗證碼（labels.csv + images/），印出答案和像素的指紋
+buildmyml run train/labels.csv --target text --val val/labels.csv --limit 10000   # v2：圖片欄位 → 線性 → MLP → CNN
+buildmyml colab run --gpu L4,A100 --retry-for 2h --make "captcha train --count 100000 --seed 1" \
+    -- train/labels.csv --target text --limit 10000  # v2：同一個 run 搬到 Colab GPU，結果傳回 runs/<名稱>/
 buildmyml bench                                      # 同一個模型在 CPU / MPS / CUDA 的速度
 ```
 
@@ -73,7 +77,7 @@ buildmyml inspect titanic3.csv      # → 已知資料 titanic3（sha256 相符�
 | text | 種類數接近列數的字串 | v1 不直接用：回報「可以用 extract / len / contains 取出特徵」 |
 | date | 能解析成日期 | 拆成年、月、星期幾 |
 | id | 每列都不同的整數或字串，且欄名像 id | 預設排除，回報理由 |
-| path（v2） | 值是存在的圖片檔路徑 | CNN |
+| image（v2） | 95% 以上的值是圖檔名（.png .jpg …）或 data URI | 讀成像素（大小依第一張圖、灰階或 RGB）；背景偏亮時反轉成「筆畫 = 1、背景 = 0」；線性 / MLP / CNN |
 
 判斷錯了用 `--type 欄位:型態` 覆寫。
 
@@ -83,7 +87,7 @@ buildmyml inspect titanic3.csv      # → 已知資料 titanic3（sha256 相符�
 
 * 四則運算、比較、`and` / `or` / `not`、`if … else …`
 * 函式：`log`、`sqrt`、`abs`、`round`、`min`、`max`、`clip(x, lo, hi)`、`bin(x, [切點])`、
-  `extract(文字, 正規表示式)`、`contains(文字, 字串)`、`len(文字)`、`lower`、`split(文字)`（拆成多個輸出，v2 驗證碼用）
+  `extract(文字, 正規表示式)`、`contains(文字, 字串)`、`len(文字)`、`lower`
 
 例：`family = sibsp + parch + 1`、`child = age < 12`、`log_fare = log(fare + 1)`。
 
@@ -94,6 +98,12 @@ buildmyml inspect titanic3.csv      # → 已知資料 titanic3（sha256 相符�
 | category / boolean | 分類 | 正確率；類別不平衡時加 F1 | 全部猜多數類 |
 | number | 回歸 | MAE、RMSE | 全部猜 train 平均 |
 | 多個欄位 | 每個輸出一個頭，loss 加總 | 各自的指標 + 「全部都對」的比例 | 各自的基準線 |
+| 一樣長的字串（text，v2） | 每個位置一個分類（驗證碼：4 個位置 × 36 選 1） | 整串正確率（每個位置都對）；另報單字元、各位置、最常錯的字 | 每個位置猜最常見的字 |
+
+字串欄位全部一樣長（≤ 32）、字元種類 ≤ 100 時自動當成「每個位置一個分類」。種類很少的短字串會先被判斷成 category
+（例如只有 6 種的兩字元代碼），要逐字預測就用 `--type 欄位:text`。
+
+另一個檔案當驗證集：`--val 檔案`（欄位要一樣），不再隨機切分；`--limit N` 只用訓練檔的前 N 列（1 千 / 1 萬 / 10 萬張的比較）。
 
 ## 往上試的階梯（v1，表格資料）
 
@@ -106,6 +116,23 @@ buildmyml inspect titanic3.csv      # → 已知資料 titanic3（sha256 相符�
 | 4 | 大一點的 MLP | 只在 3 比 2 明顯好、且沒有過擬合時才試 |
 
 每一步都用同一份 train / val；資料少於 5,000 列時另外跑 5-fold 交叉驗證，回報平均和範圍。
+
+## 圖片的階梯（v2）
+
+輸入裡有圖片欄位時，基準線之後走這條（這一版只用一個圖片欄位，其他輸入欄位不用，會說出來）：
+
+| 步 | 模型 | 為什麼試 |
+|---|---|---|
+| 2 | 線性模型：每個像素一個權重 | 把圖攤平成一長串數字，沒有「相鄰」的概念：看看只靠「哪個位置暗」能做到哪 |
+| 3 | MLP 512×2 | 能學像素的組合，但字往旁邊移一格就是全新的輸入 |
+| 4 | CNN：4 層 3×3 卷積（32 / 64 / 128 / 128，每層長寬減半）→ dropout 0.3 → 輸出 | 同一組小濾鏡掃過整張圖，字在哪裡都用同一組權重 |
+
+* 小批次訓練：每步隨機抽 `--batch`（128）張，AdamW 學習率 0.001，`--steps` 步（預設約 10 個 epoch，限制在 2,000–8,000 步）；
+  每 `--eval-every`（500）步量一次 train（前 2,000 張）和 val，就是學習曲線。秒數只算訓練、不含評估，前面先跑 10 步暖機
+* device auto：有 CUDA 用 CUDA，否則 MPS，否則 CPU（並提醒 CNN 在 CPU 很慢）
+* 不跑 5-fold（每個模型要練 5 次太久）；選定的模型是 val 最好的（差不到 0.5 個百分點選簡單的）
+* 解碼後的像素存成快取（`~/.cache/buildmyml/images/`，或 `BUILDMYML_CACHE`），依路徑、檔案大小、修改時間判斷要不要重讀
+* 跟手寫實驗（learnML 驗證碼）同樣的模型、同樣的抽樣順序和 seed：同一台機器上數字應該對得上
 
 ## 每一步的回報與診斷
 
@@ -142,14 +169,19 @@ runs/<run>/
 * 新資料有答案欄就打分數；如果就是訓練用的那個檔案（sha256 相同），提醒分數偏高
 * `--explain`：單一輸出的線性模型，列出每個輸入數字 × 權重，加上起點就是 logit
 * 對外：`serve`（HTTP，預設只聽 127.0.0.1，沒有驗證）、`mcp`（stdio，工具 list_models / describe_model / predict），
-  都只用 Python 標準函式庫；v2 的影像模型沿用同一個 recipe 格式（輸入是圖片）
+  都只用 Python 標準函式庫
+* 圖片模型（v2）沿用同一個 recipe 格式，多一個 `arch`（linear / mlp / cnn、輸入形狀）和圖片欄位的大小、顏色、要不要反轉：
+  - 圖片欄位的值是圖檔路徑（CLI 以 CSV 所在資料夾為準；`--row` 和 API 以目前資料夾為準）或 `data:image/png;base64,…`
+  - 大小不同的圖會縮放成訓練時的大小；圖片不能缺
+  - 字串輸出回傳整串、整串都對的機率（各位置機率相乘）和各位置的機率（`text_chars`）
+  - HTTP API 收到的路徑是在**伺服器那台機器**上讀檔：預設只聽本機
 
 ## 版本規劃
 
 | 版本 | 內容 | 驗證方式 |
 |---|---|---|
 | v1 | CSV / TSV、型態判斷、欄位運算、多輸出、階梯、診斷、`--sweep`、報告、CPU / MPS | 鐵達尼號：跟手寫實驗同樣的切分，數字對得上 |
-| v2 | 圖片路徑欄位（CNN 階梯：線性 → MLP → CNN）、`split()` 多字元輸出、`buildmyml make captcha`、`colab run --gpu L4 / A100` | 自己產生的驗證碼：重現手寫實驗的數字，加上 L4 對照 |
+| v2 | 圖片欄位（線性 → MLP → CNN）、一樣長的字串輸出（每個位置一個分類）、`--val` / `--limit`、`make captcha`、`colab run --gpu L4 / A100`；圖片模型的 predict / serve / mcp（圖檔路徑或 data URI） | 自己產生的驗證碼：重現手寫實驗的數字，加上 L4 / A100 對照 |
 | v3 | 大圖切塊、點標註（一列一隻動物：影像、x、y、類別）、密度圖計數 | 公開空拍影像的動物計數（使用條件確認後再選資料集） |
 
 ## 跟「跟 AI 學機器學習」系列的對應
@@ -160,7 +192,7 @@ runs/<run>/
 | 文章 | 需要的版本 | 讀者要跑的 |
 |---|---|---|
 | （一）鐵達尼號 | v1 | `curl` 下載 → `inspect`（驗證 sha256） → `run`（含稱謂、家人數等欄位運算）→ `report` |
-| （二）驗證碼辨識 | v2 | `make captcha` → `run`（1 千 / 1 萬 / 10 萬張）→ `bench` → `colab run --gpu L4` |
+| （二）驗證碼辨識 | v2 | `make captcha` → `run --limit`（1 千 / 1 萬 / 10 萬張）→ `predict` 一張圖 → `colab run --gpu L4` |
 | （三）空拍影像動物計數 | v3 | 照文章從原始來源下載（確認使用條件）→ 切塊 → `run` → `colab run` |
 
 ## 不做的事

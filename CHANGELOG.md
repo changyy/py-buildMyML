@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.20261205.1103111 (v2: images)
+
+- Image columns: a column of image paths (relative to the CSV) or data URIs is typed `image`; pixels are read with
+  Pillow (now a dependency), resized to the first image's size, inverted when the background is light; decoded pixels
+  are cached in `~/.cache/buildmyml/images/` (`BUILDMYML_CACHE`).
+- Image ladder after the baseline: linear (one weight per pixel) → MLP 512×2 → CNN (4 × 3×3 conv + BatchNorm + pool,
+  dropout 0.3); mini-batches (`--steps`, `--batch`, `--eval-every`), learning curves, overfitting / not-converged
+  diagnoses, images per second; the same models and sampling as the hand-written CAPTCHA experiment.
+- Fixed-length string outputs (all values the same length ≤ 32, ≤ 100 characters): one classification per position;
+  full-string accuracy, per-character, per-position, most common confusions. `--type col:text` to force it.
+- `--val FILE` (a separate validation file) and `--limit N` (first N training rows).
+- `make captcha OUT --count N --seed S`: reproducible CAPTCHA images + `labels.csv`, with label and pixel fingerprints
+  (`pip install 'buildMyML[captcha]'`).
+- `colab run --gpu L4,A100 [--retry-for 2h] [--make …] [--upload PATH] [--wheel auto] -- <run arguments>`: the same run
+  on a Colab GPU through the Colab CLI; failed starts are retried for free, the VM is always stopped, a lost connection
+  no longer leaves it running, results come back to `runs/<name>/`. Provisioning code copied from buildMyGPT.
+- Saved image models: `predict` (paths relative to the CSV, `--row "image=…"`), Python, `serve`, `mcp` (paths or
+  `data:image/png;base64,…`); string outputs return the string, the chance it is all right, and each position's.
+- Reports: separate validation file, the device actually used, per-character accuracy and images per second.
+
 ## 1.20261205.1010405
 
 - `run` saves the chosen model in `runs/<name>/model/` (`model.pt` + `recipe.json`: column types, expressions, train
