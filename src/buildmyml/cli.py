@@ -241,13 +241,16 @@ def cmd_run(a):
         rep.say("圖片模型不跑 5-fold（每個模型要練 5 次太久）：只看 val；val 小時差幾個百分點不可靠", 1)
     elif cv:
         rep.say("資料少於 5,000 列：每個模型另外跑 5-fold 交叉驗證（val 換 5 種切法，報平均和範圍）", 1)
+    models = split_list([a.models]) if a.models else None
+    if models and set(models) - {"linear", "mlp", "cnn"}:
+        fail(f"--models 只能是 linear、mlp、cnn：{a.models}")
     steps = a.steps or max(2000, min(8000, round(10 * len(tr) / a.batch)))
     if image and not a.steps:
         rep.say(f"步數：{steps:,}（約 10 個 epoch，限制在 2,000–8,000 步；要改：--steps）", 1)
     try:
         out = run_ladder(cols, inputs, targets, tr, va, rep, device=device, ladder=a.ladder,
                          sweep=parse_sweep(a.sweep), cv=cv, keep=set(split_list(a.keep)),
-                         image={"steps": steps, "batch": a.batch, "eval_every": a.eval_every})
+                         image={"steps": steps, "batch": a.batch, "eval_every": a.eval_every, "models": models})
     except DataError as e:
         rep.close()
         fail(str(e))
@@ -312,6 +315,72 @@ def cmd_make(a):
         fail(f"{a.out}/labels.csv 已經存在：換一個資料夾，或先刪掉")
     make_captcha(a.out, a.count, a.seed, a.length, a.charset, w, h, a.workers)
     print(f"\n下一步：buildmyml inspect {a.out}/labels.csv --target text")
+
+
+def cmd_tiles(a):
+    from .tiles import tiles
+    box = [c.strip() for c in a.box.split(",")] if a.box else None
+    point = [c.strip() for c in a.point.split(",")] if a.point else None
+    if bool(box) == bool(point) or (box and len(box) != 4) or (point and len(point) != 2):
+        fail("給 --box x0,y0,x1,y1（4 個欄名）或 --point x,y（2 個欄名），二選一")
+    if not (a.size or a.count_size or a.crop):
+        fail("至少要一種輸出：--size（有沒有物件）、--count-size（每塊幾個）、--crop（物件本身）")
+    if a.crop and not box:
+        fail("--crop 要用框（--box）：點標註不知道物件多大")
+    for kind in ("detect", "count", "crops"):
+        if os.path.exists(os.path.join(a.out, f"{kind}.csv")):
+            fail(f"{a.out}/{kind}.csv 已經存在：換一個資料夾，或先刪掉")
+    tiles(a.annotations, a.images, a.out, a.image_col, box, point, a.class_col, a.size, a.per_object, a.negatives,
+          a.count_size, a.empty_cells, a.crop, a.seed)
+    for kind, target in (("detect", "has_object"), ("count", "count"), ("crops", "class")):
+        if os.path.exists(os.path.join(a.out, f"{kind}.csv")):
+            print(f"下一步：buildmyml run {a.out}/{kind}.csv --target {target} --drop source")
+            break
+
+
+def cmd_count(a):
+    import torch
+    from .model import load
+    from .scan import count, load_truth
+    from .table import IMAGE_EXT
+    try:
+        m = load(a.run)
+    except (FileNotFoundError, ValueError) as e:
+        fail(str(e))
+    images = []
+    for p in a.images:
+        if os.path.isdir(p):
+            images += sorted(os.path.join(p, f) for f in os.listdir(p) if f.lower().endswith(IMAGE_EXT))
+        elif os.path.exists(p):
+            images.append(p)
+        else:
+            fail(f"找不到 {p}")
+    if a.limit:
+        images = images[:a.limit]
+    if not images:
+        fail("沒有圖片")
+    truth = None
+    if a.truth:
+        box = [c.strip() for c in a.box.split(",")] if a.box else None
+        point = [c.strip() for c in a.point.split(",")] if a.point else None
+        if bool(box) == bool(point):
+            fail("--truth 要配 --box x0,y0,x1,y1 或 --point x,y")
+        truth = load_truth(a.truth, a.image_col, box, point)
+        unknown = [p for p in images if os.path.basename(p) not in truth]
+        if unknown and not a.unlisted_empty:
+            fail(f"{len(unknown)} 張圖不在 --truth 裡（例如 {os.path.basename(unknown[0])}）：要當成沒有物件就加 --unlisted-empty")
+        for p in unknown:
+            truth[os.path.basename(p)] = []
+    dev = a.device
+    if dev == "auto":
+        dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    print(f"[模型] {a.run}：{m.arch['model']}，輸入 {m.encoders[0].size[0]}×{m.encoders[0].size[1]}，輸出「{m.targets[0].name}」；device {dev}")
+    try:
+        if a.hard_negatives and not (a.out and truth is not None):
+            fail("--hard-negatives 要配 --out 和 --truth（要知道哪些是誤判）")
+        count(m, images, a.out, a.stride, a.threshold, truth, dev, a.figures, hard=a.hard_negatives)
+    except ValueError as e:
+        fail(str(e))
 
 
 def cmd_colab(a):
@@ -489,6 +558,7 @@ def build_parser():
     sp.add_argument("--device", default="auto", help="auto | cpu | mps | cuda")
     sp.add_argument("--steps", type=int, default=None, help="圖片模型：訓練幾步（預設約 10 個 epoch，2,000–8,000 步）")
     sp.add_argument("--batch", type=int, default=128, help="圖片模型：每步幾張")
+    sp.add_argument("--models", help="圖片模型：只跑這幾個，例如 linear,cnn（預設 linear,mlp,cnn 全跑）")
     sp.add_argument("--eval-every", type=int, default=500, help="圖片模型：每幾步量一次 train / val（學習曲線）")
     sp.add_argument("--name", default=None, help="結果資料夾名稱（預設 檔名-時間）")
     sp.add_argument("--runs", default="runs", help="結果放在哪個資料夾")
@@ -504,6 +574,41 @@ def build_parser():
     sp.add_argument("--size", default="160x60", help="寬x高")
     sp.add_argument("--workers", type=int, default=None)
     sp.set_defaults(func=cmd_make)
+
+    sp = sub.add_parser("tiles", help="big images + object annotations (boxes or points) → small tiles + labels CSV for `run`")
+    sp.add_argument("annotations", help="CSV/TSV: one row per object (image, box or point, class); empty coordinates = an image with no objects")
+    sp.add_argument("--images", default=".", help="folder the image column is relative to (default: .)")
+    sp.add_argument("--out", required=True, help="output folder: detect.csv / count.csv / crops.csv + PNG tiles")
+    sp.add_argument("--image-col", default="image")
+    sp.add_argument("--box", help="4 column names: x0,y0,x1,y1 (any corner order)")
+    sp.add_argument("--point", help="2 column names: x,y")
+    sp.add_argument("--class-col", help="column with the object's class (for --crop)")
+    sp.add_argument("--size", type=int, help="has-object tiles of SIZE×SIZE (e.g. 128)")
+    sp.add_argument("--per-object", type=int, default=4, help="tiles per object, at random offsets (default 4)")
+    sp.add_argument("--negatives", type=int, default=4, help="tiles per image touching no object (default 4)")
+    sp.add_argument("--count-size", type=int, help="grid cells of SIZE×SIZE with how many objects (e.g. 256)")
+    sp.add_argument("--empty-cells", type=int, default=4, help="empty grid cells kept per image (default 4; cells with objects are all kept)")
+    sp.add_argument("--crop", type=int, help="one SIZE×SIZE crop centred on each object, labelled with --class-col")
+    sp.add_argument("--seed", type=int, default=0)
+    sp.set_defaults(func=cmd_tiles)
+
+    sp = sub.add_parser("count", help="scan whole big images with a tile model (has-object or how-many) and count")
+    sp.add_argument("run", help="runs/<name> trained on tiles (buildmyml tiles → run)")
+    sp.add_argument("images", nargs="+", help="image files or folders")
+    sp.add_argument("--out", help="folder for counts.csv, false_positives.csv and figures")
+    sp.add_argument("--stride", type=int, help="window step in pixels (default: half a tile for has-object, a whole tile for how-many)")
+    sp.add_argument("--threshold", type=float, default=0.5, help="has-object probability counted as yes (default 0.5)")
+    sp.add_argument("--truth", help="annotations CSV/TSV to compare with (matched by file name)")
+    sp.add_argument("--image-col", default="image")
+    sp.add_argument("--box", help="4 column names in --truth: x0,y0,x1,y1")
+    sp.add_argument("--point", help="2 column names in --truth: x,y")
+    sp.add_argument("--unlisted-empty", action="store_true", help="images missing from --truth have no objects")
+    sp.add_argument("--hard-negatives", action="store_true",
+                    help="save the false-positive windows as tiles + OUT/hard_negatives.csv (add to train, run again)")
+    sp.add_argument("--figures", type=int, default=10, help="figures for the first N images (default 10)")
+    sp.add_argument("--limit", type=int, help="only the first N images")
+    sp.add_argument("--device", default="auto", choices=["auto", "cpu", "mps", "cuda"])
+    sp.set_defaults(func=cmd_count)
 
     sp = sub.add_parser("colab", help="the same `run` on a Colab GPU (L4 / A100) from the terminal, via the Colab CLI")
     sp.add_argument("action", choices=["run", "usage"])

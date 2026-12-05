@@ -39,6 +39,10 @@ buildmyml make captcha train --count 100000 --seed 1 # v2：自己產生驗證�
 buildmyml run train/labels.csv --target text --val val/labels.csv --limit 10000   # v2：圖片欄位 → 線性 → MLP → CNN
 buildmyml colab run --gpu L4,A100 --retry-for 2h --make "captcha train --count 100000 --seed 1" \
     -- train/labels.csv --target text --limit 10000  # v2：同一個 run 搬到 Colab GPU，結果傳回 runs/<名稱>/
+buildmyml tiles objects.csv --images photos --out tiles --box x0,y0,x1,y1 --class-col kind \
+    --size 128 --count-size 256 --crop 64            # v3：大圖切小塊 → detect.csv / count.csv / crops.csv
+buildmyml run tiles/detect.csv --target has_object --drop source --models linear,cnn
+buildmyml count runs/detect photos/ --truth objects.csv --box x0,y0,x1,y1 --out counted --hard-negatives
 buildmyml bench                                      # 同一個模型在 CPU / MPS / CUDA 的速度
 ```
 
@@ -180,13 +184,34 @@ runs/<run>/
   - 字串輸出回傳整串、整串都對的機率（各位置機率相乘）和各位置的機率（`text_chars`）
   - HTTP API 收到的路徑是在**伺服器那台機器**上讀檔：預設只聽本機
 
+## 大圖計數（v3）
+
+空拍照片一張幾千萬像素，動物只有幾十像素：整張縮小就看不見了，所以先切小塊練，再用小塊模型掃整張。
+
+- `tiles`：標註一列一個物件（圖檔、框的 4 個欄位或點的 2 個欄位、類別）；座標空白的列 = 沒有物件的圖。物件算在
+  「中心點」所在的那一塊，一個物件只算一次。三種輸出：
+  - `detect.csv`：有沒有物件（每個物件切 `--per-object` 塊、位置隨機但物件在中間那一半；每張圖再切 `--negatives` 塊
+    完全沒碰到任何框的）
+  - `count.csv`：不重疊的格子、每格幾個（有物件的格子全收、空的抽 `--empty-cells` 格）
+  - `crops.csv`：以物件為中心的一塊、標類別（框的寬高另外列）
+  - `source` 欄 = 來自哪張大圖（不帶副檔名）；`run` 時 `--drop source`，要按大圖分 train / val 就用自己的分法
+- `count`：
+  - 有沒有物件的模型：窗格每次移半塊，機率 > `--threshold` 的窗格相連（8 個方向）算一個物件。靠很近的會黏成一個、
+    一隻被兩群蓋到會多算；這是最直白的數法，不是最準的
+  - 每格幾個的模型（回歸）：跟 `tiles` 一樣的不重疊格子，預測加總；最右、最下不滿一格的邊不掃，回報掃到的比例
+  - `--truth`：每張的真實數量和誤差、找到幾成（物件中心有沒有被「有」窗格蓋到）、沒蓋到任何物件的「有」群（誤判，
+    或是沒被標到的物件：標註不保證完整，要人看）；`--hard-negatives` 把這些窗格存成小塊 + `hard_negatives.csv`，
+    接在 train 後面再練一次
+- 為什麼回報要這樣分：在正負各半的小塊上 98% 很漂亮，但整張照片裡沒有物件的小塊是有物件的幾百倍，
+  小小的誤判率乘上幾千個窗格就把總數淹掉。小塊的分數和整張的數量要分開看
+
 ## 版本規劃
 
 | 版本 | 內容 | 驗證方式 |
 |---|---|---|
 | v1 | CSV / TSV、型態判斷、欄位運算、多輸出、階梯、診斷、`--sweep`、報告、CPU / MPS | 鐵達尼號：跟手寫實驗同樣的切分，數字對得上 |
 | v2 | 圖片欄位（線性 → MLP → CNN）、一樣長的字串輸出（每個位置一個分類）、`--val` / `--limit`、`make captcha`、`colab run --gpu L4 / A100`；圖片模型的 predict / serve / mcp（圖檔路徑或 data URI） | 自己產生的驗證碼：重現手寫實驗的數字，加上 L4 / A100 對照 |
-| v3 | 大圖切塊、點標註（一列一隻動物：影像、x、y、類別）、密度圖計數 | 公開空拍影像的動物計數（使用條件確認後再選資料集） |
+| v3 | 類別不平衡（平均認出率、`--balance`）、`tiles`（框或點 → 小塊資料集）、`count`（整張計數、對標註、難的負例）、`--models` | NOAA Arctic Seals 2019 空拍海豹計數（CDLA-Permissive） |
 
 ## 跟「跟 AI 學機器學習」系列的對應
 

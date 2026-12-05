@@ -182,6 +182,8 @@ comes back to `runs/<name>/`. `--upload PATH` sends your own files instead, `--w
 | `inspect FILE [--target COL]` | column types with reasons, missing values, examples; with a target, single-column rules and leakage checks |
 | `run FILE --target COL [...]` | baseline → rules → linear → MLP (→ CNN for an image column), with diagnoses; results in `runs/<name>/` |
 | `make captcha DIR --count N --seed S` | reproducible CAPTCHA images + `labels.csv`, with fingerprints |
+| `tiles ANNOTATIONS --images DIR --out DIR --box x0,y0,x1,y1 [--size 128] [--count-size 256] [--crop 64]` | big images + one row per object → small tiles + `detect.csv` (has an object?), `count.csv` (how many?), `crops.csv` (which class?) for `run` |
+| `count RUN IMAGES... [--truth FILE --box ...] [--out DIR] [--hard-negatives]` | scan whole images with a tile model: connected "yes" windows (has-object model) or the sum of per-cell counts (how-many model); compares with annotations, saves false positives and figures |
 | `colab run --gpu L4,A100 [...] -- RUN-ARGS` | the same `run` on a Colab GPU via the Colab CLI; results back in `runs/<name>/` |
 | `guess NAME` | write your predictions first (time-stamped); `run --name NAME` then compares them with the results |
 | `predict RUN FILE` / `--row` | use a trained model on new rows; `--explain` for a linear model's per-column push |
@@ -196,7 +198,7 @@ repeatable), `--target "a, b"` (several outputs, one head each) or `--target "na
 `--type col:category` (override a type guess), `--drop`, `--keep` (keep a suspected leak), `--ladder all`,
 `--sweep "lr=0.01,0.001 hidden=16,64"`, `--cv on|off`, `--device auto|cpu|mps|cuda`, `--val FILE` (a separate
 validation file), `--limit N` (first N rows), `--balance` (weight classes by 1 / count; when the smallest class is
-under 20% of train the main score is already balanced accuracy, with per-class recall); for images `--steps`, `--batch`, `--eval-every`.
+under 20% of train the main score is already balanced accuracy, with per-class recall); for images `--steps`, `--batch`, `--eval-every`, `--models linear,cnn` (skip rungs).
 
 Expressions are parsed, not executed: arithmetic, comparisons, `and`/`or`/`not`, `x if cond else y`, and the
 functions `log sqrt abs round min max clip bin extract contains len lower upper number text missing`.
@@ -207,7 +209,7 @@ functions `log sqrt abs round min max clip bin extract contains len lower upper 
 |---|---|---|
 | v1 | CSV/TSV, type guessing, column expressions, multiple outputs, model ladder, diagnoses, parameter sweeps, reports; CPU / MPS; saved models with `predict`, `serve` (HTTP), `mcp`, Claude Code skill (1.1) | Titanic survival: with the same split and the same ten features built by expressions, it reproduces a hand-written PyTorch experiment (validation: logistic regression 76.7%, MLP-16 80.2%) |
 | v2 | image columns (linear → MLP → CNN), equal-length string outputs, `--val` / `--limit`, `make captcha`, `colab run --gpu L4 / A100`, image models in predict / serve / mcp | self-generated CAPTCHAs: CNN results equal the hand-written experiment (1k / 10k / 100k images) |
-| v3 | tiling large images, point annotations, density-map counting | counting animals in public aerial imagery |
+| v3 (in progress) | class imbalance (balanced accuracy, `--balance`), `tiles` (boxes or points → tile datasets), `count` (whole-image counting, comparison with annotations, hard negatives), `--models` | counting seals in public aerial imagery (NOAA Arctic Seals 2019) |
 
 ## Install (development)
 

@@ -387,7 +387,8 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
         if len(images) > 1:
             rep.say(f"\n這一版一次只用一個圖片欄位：用 {images[0]}，不用 {', '.join(images[1:])}")
         return run_image_ladder(cols, images[0], targets, tr, va, rep, device, image["steps"], image["batch"],
-                                image["eval_every"], others=[c for c in inputs if c != images[0]], base_train=b_tr)
+                                image["eval_every"], others=[c for c in inputs if c != images[0]], base_train=b_tr,
+                                models=image.get("models"))
 
     # 編碼輸入
     def encode(train_idx, quiet=False):

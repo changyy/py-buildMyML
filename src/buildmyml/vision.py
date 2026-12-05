@@ -341,7 +341,7 @@ def chars_report(t, pred, va, rep):
 # ---------- 階梯 ----------
 
 def run_image_ladder(cols, image_col, targets, tr, va, rep, device, steps, batch, eval_every, lr=1e-3,
-                     others=(), base_train=None):
+                     others=(), base_train=None, models=None):
     import torch
     from .ladder import SIMPLER_WITHIN, combined, diagnose_curve, fmt, metric_name
     higher_name, higher = metric_name(targets)
@@ -363,6 +363,9 @@ def run_image_ladder(cols, image_col, targets, tr, va, rep, device, steps, batch
             f"AdamW 學習率 {lr}；每 {eval_every} 步量一次 train（前 {min(TRAIN_EVAL, len(tr)):,} 張）和 val", 1)
 
     plan = ["線性模型", "MLP 512×2", "CNN"]
+    if models:   # --models linear,cnn：只跑這幾個（大資料時省時間；基準線一定跑）
+        plan = [n for n in plan if ARCH[n][0] in models]
+        rep.say(f"只跑 --models 指定的：{'、'.join(plan)}", 1)
     trained, prev = [], None
     for k, name in enumerate(plan):
         arch, why = ARCH[name]

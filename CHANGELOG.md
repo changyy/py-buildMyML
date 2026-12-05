@@ -5,6 +5,14 @@
 - Class imbalance: when the smallest class is under 20% of train, the main score is balanced accuracy (mean of
   per-class recall; the baseline is 1 / classes), accuracy and per-class recall are printed for every step;
   `--balance` weights each class by total / (classes × count) in the loss.
+- `tiles ANNOTATIONS --images DIR --out DIR --box x0,y0,x1,y1 | --point x,y`: big images + one row per object →
+  small PNG tiles and `detect.csv` (has an object: tiles around each object at random offsets + tiles touching none),
+  `count.csv` (grid cells with how many object centres), `crops.csv` (one crop per object with its class and size).
+- `count RUN IMAGES...`: scan whole images with a tile model — a has-object model counts connected "yes" windows
+  (half-tile stride), a how-many model sums per-cell predictions; `--truth` compares with annotations (count error,
+  objects found, false-positive groups), `--out` writes `counts.csv`, `false_positives.csv` and figures,
+  `--hard-negatives` saves the false positives as tiles + `hard_negatives.csv` for another round of training.
+- `run --models linear,cnn`: only these image models (the baseline always runs).
 - Fix: "val最好" spacing in the chosen-model line.
 
 ## 1.20261205.1103111 (v2: images)

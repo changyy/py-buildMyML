@@ -55,6 +55,19 @@ output (e.g. a 4-character CAPTCHA) is predicted one position at a time.
   - everything for `run` goes after `--`; `--dry-run` writes the job only; failed GPU starts cost nothing; the VM is
     always stopped; results come back to `runs/NAME/`
 
+## Big images with many small objects (v3: aerial counting)
+
+- `buildmyml tiles objects.csv --images photos --out tiles --box x0,y0,x1,y1 --class-col kind --size 128 --count-size 256 --crop 64`
+  - one annotation row per object; empty coordinates = an image with none; objects belong to the tile holding their centre
+  - then `buildmyml run tiles/detect.csv --target has_object --drop source` (or `count.csv --target count`,
+    `crops.csv --target class`); `--models linear,cnn` skips rungs on big tile sets
+  - split train / val by source image or by flight / day when neighbouring photos overlap; a random split leaks
+- `buildmyml count runs/NAME photos/ --truth objects.csv --box x0,y0,x1,y1 --out counted [--hard-negatives]`
+  - explain that a 98% tile score on balanced tiles can still overcount whole photos many times: empty windows
+    outnumber objects by hundreds; quote the count error, objects found and false-positive groups per photo
+  - false positives may be unlabelled objects when annotations are incomplete: look at `false_positives.csv` before
+    calling them errors; `--hard-negatives` adds them to train for another round
+
 ## Expressions (`--feature`, `--target "name = expr"`)
 
 Parsed, never executed: arithmetic, comparisons, `and`/`or`/`not`, `x if cond else y`, and `log sqrt abs round min
