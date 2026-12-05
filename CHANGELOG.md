@@ -19,6 +19,8 @@
   objects found and false-positive groups at thresholds 0.5 / 0.9 / 0.99 from the same scan.
 - The imbalance check also looks at the validation rows (a separate `--val` file can have other proportions than
   train) and says so when they differ.
+- Fix: `colab run --upload` of more than 10 MB failed: `colab upload` rejects requests of about 75 MB and more and
+  folders that do not exist yet; big uploads now go to `/content` in 50 MB pieces and the job joins them.
 - Fix: image learning curves of a regression output showed MAE as a percentage.
 - Fix: "val最好" spacing in the chosen-model line.
 

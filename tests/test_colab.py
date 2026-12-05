@@ -64,3 +64,27 @@ def test_unpack_refuses_paths_outside(tmp_path):
     with pytest.raises(SystemExit):
         colab.unpack(buf.getvalue(), str(tmp_path / "dest"))
     assert not (tmp_path / "evil.txt").exists()
+
+
+def test_big_upload_goes_in_pieces_and_the_job_joins_them(table, tmp_path, monkeypatch):  # noqa: F811
+    """`colab upload` rejects ~75 MB+ and folders that do not exist yet: big uploads go to an existing folder in pieces."""
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("d")
+    with open(table, encoding="utf-8") as f:
+        open("d/t.csv", "w", encoding="utf-8").write(f.read())
+    monkeypatch.setattr(colab, "MAX_EMBED_MB", 0)       # force the colab-upload path
+    monkeypatch.setattr(colab, "CHUNK_MB", 0.002)       # ~2 KB pieces
+    src, plan = colab.build_job(["d/t.csv", "--target", "y", "--cv", "off", "--name", "cb"], uploads=["d"])
+    (name, n), = plan["payload"]["uploaded"]
+    pieces = colab.split_upload(plan["big"][0][1])
+    assert n == len(pieces) > 1 and plan["payload"]["upload_dir"] == "/content"
+    up = tmp_path / "up"
+    up.mkdir()
+    for k, piece in enumerate(pieces):   # what run() sends with `colab upload`
+        (up / f"{name}.part{k:03d}").write_bytes(piece)
+    os.makedirs("runs", exist_ok=True)
+    open("runs/cb.colab_job.py", "w", encoding="utf-8").write(src)
+    env = dict(os.environ, BUILDMYML_JOB_LOCAL_TEST="1", BUILDMYML_JOB_WORKDIR=str(tmp_path / "vm"),
+               BUILDMYML_JOB_UPLOAD_DIR=str(up))
+    out = subprocess.run([sys.executable, "runs/cb.colab_job.py"], capture_output=True, text=True, env=env).stdout
+    assert f"unpacked {name}" in out and "(run exit 0)" in out and not list(up.iterdir())
