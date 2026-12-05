@@ -19,6 +19,7 @@
   objects found and false-positive groups at thresholds 0.5 / 0.9 / 0.99 from the same scan.
 - The imbalance check also looks at the validation rows (a separate `--val` file can have other proportions than
   train) and says so when they differ.
+- Fix: image learning curves of a regression output showed MAE as a percentage.
 - Fix: "val最好" spacing in the chosen-model line.
 
 ## 1.20261205.1103111 (v2: images)

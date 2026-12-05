@@ -303,8 +303,9 @@ def train(arch, enc, X, targets, tr, va, steps, batch, lr, device, eval_every, r
                 row["train_char"], row["val_char"] = ch
             curve.append(row)
             extra = (lambda a, b: f"{pct(a)} / {pct(b)}")
-            tr_s = extra(row["train_char"], row["train"]) if ch[0] is not None else pct(row["train"])
-            va_s = extra(row["val_char"], row["val"]) if ch[0] is not None else pct(row["val"])
+            one = pct if any(t.kind != "regress" for t in targets) else (lambda x: f"{x:.4f}")   # 回歸：MAE，不是百分比
+            tr_s = extra(row["train_char"], row["train"]) if ch[0] is not None else one(row["train"])
+            va_s = extra(row["val_char"], row["val"]) if ch[0] is not None else one(row["val"])
             rep.say(f"{i:5d} | {row['loss']:.3f} | {tr_s} | {va_s} | {secs:7.1f}", 1)
             loss_sum, loss_n = 0.0, 0
             sync()

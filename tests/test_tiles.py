@@ -87,6 +87,9 @@ def test_count_scans_whole_images(tmp_path, capsys):
         main(["run", os.path.join(out, f"{kind}.csv"), "--target", target, "--drop", "source", "--steps", "30",
               "--eval-every", "15", "--batch", "32", "--device", "cpu", "--models", "linear",
               "--runs", str(tmp_path / "runs"), "--name", kind])
+        if kind == "count":   # a regression curve shows MAE, not percentages
+            curve = [l for l in capsys.readouterr().out.splitlines() if l.strip()[:1].isdigit() and " | " in l]
+            assert curve and not any("%" in l for l in curve)
     capsys.readouterr()
     imgs = str(tmp_path / "img")
     main(["count", str(tmp_path / "runs" / "detect"), imgs, "--truth", p, "--box", "x0,y0,x1,y1",
