@@ -106,4 +106,4 @@ def test_count_scans_whole_images(tmp_path, capsys):
         assert Image.open(tmp_path / "cd" / hard[0]["image"]).size == (32, 32)
     main(["count", str(tmp_path / "runs" / "count"), imgs, "--truth", p, "--box", "x0,y0,x1,y1", "--device", "cpu"])
     text = capsys.readouterr().out
-    assert "每格幾個" in text and "MAE" in text
+    assert "每格幾個" in text and "MAE" in text and "每格四捨五入再加總" in text

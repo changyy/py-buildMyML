@@ -169,6 +169,9 @@ def count(model, images, out=None, stride=None, threshold=0.5, truth=None, devic
                 fp_rows += new
         else:
             r["count"] = round(float(np.clip(grid, 0, None).sum()), 2)
+            # 數量是整數：每格先四捨五入再加總。回歸在空格子常給 0.2 這種「保守」的值，幾百格加起來就是幾十個不存在的物件
+            r["count_rounded"] = int(np.rint(np.clip(grid, 0, None)).sum())
+            tot["pred_rounded"] = tot.get("pred_rounded", 0) + r["count_rounded"]
             covered = (xs[-1] + s) * (ys[-1] + s) / (W * H)
             r["covered"] = round(covered, 4)
             if objects is not None:
@@ -191,6 +194,10 @@ def count(model, images, out=None, stride=None, threshold=0.5, truth=None, devic
         err = np.array([r["error"] for r in rows], dtype=np.float64)
         say(f"  總數：預測 {tot['pred']:,.1f}、標註 {tot['true']:,}（{(tot['pred'] - tot['true']) / max(tot['true'], 1):+.1%}）；"
             f"每張平均差 {np.abs(err).mean():.2f} 個（MAE）")
+        if mode == "count":
+            er = np.array([r["count_rounded"] - r["true"] for r in rows], dtype=np.float64)
+            say(f"  每格四捨五入再加總：預測 {tot['pred_rounded']:,}（{(tot['pred_rounded'] - tot['true']) / max(tot['true'], 1):+.1%}）；"
+                f"每張平均差 {np.abs(er).mean():.2f} 個（MAE）")
         if mode == "detect":
             say(f"  找到 {tot['found']:,} / {tot['true']:,} 個（{tot['found'] / max(tot['true'], 1):.1%}）；"
                 f"沒碰到任何標註的「有」群 {tot['fp_groups']:,} 個（每張 {tot['fp_groups'] / len(rows):.2f}）：可能是誤判，"
