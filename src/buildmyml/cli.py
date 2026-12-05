@@ -359,7 +359,8 @@ def cmd_count(a):
     if a.limit:
         images = images[:a.limit]
     if not images:
-        fail("沒有圖片")
+        subs = sorted(f for p in a.images if os.path.isdir(p) for f in os.listdir(p) if os.path.isdir(os.path.join(p, f)))
+        fail("沒有圖片" + (f"：資料夾不會往下找子資料夾（{', '.join(subs[:5])}），請直接給圖片所在的資料夾" if subs else ""))
     truth = None
     if a.truth:
         box = [c.strip() for c in a.box.split(",")] if a.box else None
@@ -521,6 +522,55 @@ def cmd_skill(a):
     print(f"installed {dst}")
 
 
+def cmd_rl(a):
+    from . import rl
+    from .report import Reporter, now
+    try:
+        g = rl.get_game(a.game) if a.action != "play" else None
+    except ValueError as e:
+        fail(str(e))
+    if a.action == "play":
+        if not os.path.exists(os.path.join(a.game, "model", "qtable.json")):
+            fail(f"{a.game} 裡沒有 model/qtable.json：先跑 buildmyml rl learn")
+        g, Q = rl.load_table(a.game)
+        rl.play_human(g, Q, human_first=not a.second)
+        return
+    try:
+        eps_list = [float(x) for x in a.eps.split(",")]
+    except ValueError:
+        fail(f"--eps 要是數字，或用逗號分隔的幾個數字：{a.eps}")
+    if any(not 0 <= e <= 1 for e in eps_list):
+        fail("--eps 要在 0 到 1 之間")
+    name = a.name or f"{g.name}-{a.action}-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    run_dir = os.path.join(a.runs, name)
+    rep = Reporter(run_dir)
+    rep.event("start", mode="rl", game=g.name, run=name, time=now(), version=__version__,
+              command="buildmyml " + " ".join(shlex.quote(x) for x in (a.argv or [])))
+    if a.action == "solve":
+        rl.solve(g, rep, n_eval=a.eval, seed=a.seed)
+    else:
+        rep.say(f"[{g.title}] 先用動態規劃算出標準答案（對答案、當完美玩家用）")
+        S = rl.Solved(g)
+        rep.say(f"{len(S.live):,} 個還沒結束的盤面、{S.pairs:,} 個「盤面 + 一步」，{S.t_dp:.2f} 秒", 1)
+        rows = []
+        for e in eps_list:
+            Q, summary, _ = rl.learn(g, rep, S, a.games, e, a.alpha, a.opponent, a.seed, every=a.every, n_eval=a.eval)
+            sub = run_dir if len(eps_list) == 1 else os.path.join(run_dir, f"eps{e:g}")
+            rl.save_table(g, Q, sub, summary)
+            rows.append(summary)
+        if len(rows) > 1:
+            rep.say("\n[比較] 同樣的盤數，只改 ε")
+            rep.say(rl.compare_table(g, rows), 1)
+        play = run_dir if len(rows) == 1 else os.path.join(run_dir, f"eps{rows[-1]['eps']:g}")
+        rep.say(f"\n表格存在 {play}/model/qtable.json" + ("（每個 ε 各一個資料夾）" if len(rows) > 1 else ""))
+        rep.say(f"跟它下一盤：buildmyml rl play {play}")
+    rep.close()
+    with open(os.path.join(run_dir, "report.md"), "w", encoding="utf-8") as f:
+        from .report import markdown_report
+        f.write(markdown_report(run_dir))
+    rep.say(f"結果：{run_dir}/（events.jsonl、report.md）")
+
+
 def cmd_bench(a):
     from .bench import bench
     bench(a.rows, a.width, a.steps)
@@ -660,6 +710,21 @@ def build_parser():
     sp = sub.add_parser("report", help="markdown report of a run, real numbers only")
     sp.add_argument("run", help="runs/<名稱>")
     sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("rl", help="reinforcement learning on a small game: dynamic programming (solve) vs Q-learning (learn), play against it")
+    sp.add_argument("action", choices=["solve", "learn", "play"])
+    sp.add_argument("game", help="遊戲（tictactoe）；play 時是 runs/<name>")
+    sp.add_argument("--games", type=int, default=100000, help="learn：自己下幾盤（預設 100,000）")
+    sp.add_argument("--eps", default="0.1", help="learn：每一步亂下的機率 ε（0–1）；逗號分隔可以一次比好幾個，例如 0,0.1,0.3,0.5,1")
+    sp.add_argument("--alpha", type=float, default=0.5, help="learn：學習率，每次往目標移多少（預設 0.5）")
+    sp.add_argument("--opponent", default="self", choices=["self", "random"], help="learn：跟自己下，或跟隨機玩家下")
+    sp.add_argument("--every", type=int, default=1000, help="learn：每幾盤對完美玩家量一次")
+    sp.add_argument("--eval", type=int, default=1000, help="評估時先後手各幾盤")
+    sp.add_argument("--seed", type=int, default=0)
+    sp.add_argument("--second", action="store_true", help="play：你當後手")
+    sp.add_argument("--name")
+    sp.add_argument("--runs", default="runs")
+    sp.set_defaults(func=cmd_rl)
 
     sp = sub.add_parser("bench", help="the same model on cpu / mps / cuda: rows per second")
     sp.add_argument("--rows", type=int, default=100_000)

@@ -1,6 +1,6 @@
 ---
 name: build-my-ml
-description: Learn machine learning step by step on a CSV/TSV with the `buildmyml` CLI — inspect columns and leakage, write predictions first, climb baseline → rules → linear → MLP (→ CNN for an image column) with diagnoses, then use the saved model (predict, HTTP API, MCP). Use when someone wants to learn ML on their own table or images (e.g. a CAPTCHA reader), asks why a model scores what it does, wants to try computed columns or parameter sweeps, run on a Colab GPU, or call a trained buildMyML model from code or an assistant.
+description: Learn machine learning step by step on a CSV/TSV with the `buildmyml` CLI — inspect columns and leakage, write predictions first, climb baseline → rules → linear → MLP (→ CNN for an image column) with diagnoses, then use the saved model (predict, HTTP API, MCP). Also counts small objects in big photos (tiles → count, e.g. seals in aerial images) and teaches reinforcement learning on a small game (dynamic programming vs Q-learning, `rl solve / learn / play`). Use when someone wants to learn ML on their own table or images (e.g. a CAPTCHA reader, counting animals in aerial photos), asks how reinforcement learning or Q-learning works, asks why a model scores what it does, wants to try computed columns or parameter sweeps, run on a Colab GPU, or call a trained buildMyML model from code or an assistant.
 ---
 
 # buildMyML: learning machine learning on your own table
@@ -67,6 +67,18 @@ output (e.g. a 4-character CAPTCHA) is predicted one position at a time.
     outnumber objects by hundreds; quote the count error, objects found and false-positive groups per photo
   - false positives may be unlabelled objects when annotations are incomplete: look at `false_positives.csv` before
     calling them errors; `--hard-negatives` adds them to train for another round
+
+## Reinforcement learning on a small game (v4)
+
+- `buildmyml rl solve tictactoe` first: dynamic programming gives the exact table, so everything learned later can be
+  checked against it. Point out why it settles in so few sweeps (draws start right at 0)
+- `buildmyml rl learn tictactoe --eps 0,0.1,0.3,0.5,1` (self-play), then `--opponent random`; ask for predictions
+  first (how many games until it stops losing, does more random play help or hurt?)
+- read the coverage line (cells tried / all) and the per-side results: losing as the second player with a low ε is
+  missing exploration — in self-play the agent cannot learn that a move is bad when it never punishes it itself
+- `buildmyml rl play runs/NAME` to play it; it prints the Q value of every move it considers
+- Q-learning is off-policy: the target is the best next value, so even all-random practice learns the best moves on a
+  game this small; say that this does not scale (Go) — that is where ε schedules and neural networks (DQN) come in
 
 ## Expressions (`--feature`, `--target "name = expr"`)
 

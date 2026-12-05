@@ -131,8 +131,8 @@ class ImageEncoder:
         self.names = [f"{self.name}（{c}×{self.size[1]}×{self.size[0]} 像素）"]
         color = "灰階" if self.mode == "L" else "彩色 RGB"
         self.notes = [f"{self.size[0]}×{self.size[1]} {color}（依第一張圖；大小不同的會縮放）",
-                      "像素 0–255 → 0–1" + (f"；背景偏亮（train 平均 {self.mean:.1f}）：反轉成 筆畫 = 1、背景 = 0，"
-                                            "讓空白的地方是 0、不影響加總" if self.invert else "")]
+                      "像素 0–255 → 0–1" + (f"；背景偏亮（train 平均 {self.mean:.1f}）：反轉成 暗 = 1、亮 = 0，"
+                                            "讓大片的亮背景是 0、不影響加總" if self.invert else "")]
 
     @staticmethod
     def probe(v):

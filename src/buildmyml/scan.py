@@ -228,6 +228,8 @@ def count(model, images, out=None, stride=None, threshold=0.5, truth=None, devic
                     w = csv.writer(f)
                     w.writerow(["image", "has_object", "source"])
                     w.writerows([r["tile"], 0, os.path.splitext(r["image"])[0]] for r in fp_rows)
+                say(f"  難的負例：{len(fp_rows):,} 塊 → {out}/hard/、{out}/hard_negatives.csv（路徑相對於 {out}）")
+                say("    接在 train 的 detect.csv 後面再練一次；--out 指到 detect.csv 所在的資料夾，路徑就直接對得上")
         say(f"  → {out}/counts.csv" + ("、false_positives.csv（照機率排序）" if fp_rows else "")
             + (f"、前 {min(figures, len(rows))} 張的圖（紅框 = 判斷有、綠圈 = 標註）" if figures else ""))
     return rows, tot

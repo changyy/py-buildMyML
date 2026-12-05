@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (v4: reinforcement learning)
+
+- `rl solve tictactoe`: dynamic programming (value iteration) — every legal position (5,478), what changes in each
+  sweep (positions by pieces on the board and new value), the perfect player against a random and a perfect player.
+- `rl learn tictactoe --eps 0.1 [--games 100000] [--opponent self|random] [--alpha 0.5]`: tabular Q-learning with
+  the same update as dynamic programming but on the positions actually played; every `--every` games the greedy
+  table plays the perfect player; reports table coverage (cells tried / all position-move pairs), agreement with
+  the dynamic-programming best moves, results against perfect and random players, and diagnoses (still losing,
+  too little exploration, trained only against a random player, unstable). `--eps 0,0.1,0.3,0.5,1` runs each value
+  and prints one comparison table. Saves `model/qtable.json`; `report.md` from the run's events.
+- `rl play runs/NAME [--second]`: play the saved table in the terminal; it shows the Q value of every move it weighs.
+- `count`: says how many hard-negative tiles it saved and how to add them to train; a folder with no images but
+  subfolders says folders are not searched recursively.
+- Image models describe inverting a light background as dark = 1 / light = 0 (the old wording was about strokes).
+- The Claude Code skill's description now mentions counting objects in big photos and reinforcement learning.
+
 ## 1.20261205.1163547 (v3: big images)
 
 - Class imbalance: when the smallest class is under 20% of train, the main score is balanced accuracy (mean of

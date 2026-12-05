@@ -14,7 +14,7 @@ Most AutoML tools hand you the best model and a score. buildMyML is for learning
 It runs on a Mac (CPU or Apple GPU) or any machine with PyTorch. Reports are in Traditional Chinese for now; the
 design notes (also in Chinese) are in [docs/DESIGN.md](docs/DESIGN.md).
 
-> **Status: v2 — tables and images, pre-release.** Counting animals in aerial images (v3) is planned.
+> **Status: v3 — tables, images and counting in big photos; reinforcement learning (v4) in progress.**
 
 ## Installation
 
@@ -175,6 +175,19 @@ costs nothing); the VM is always stopped, also when the connection is lost; the 
 comes back to `runs/<name>/`. `--upload PATH` sends your own files instead, `--wheel auto` installs this checkout,
 `--dry-run` only writes the job. Compute units before and after are recorded in `runs/<name>.colab_record.json`.
 
+## Reinforcement learning: tic-tac-toe (v4)
+
+```bash
+buildmyml rl solve tictactoe                          # dynamic programming: the exact value of every position
+buildmyml rl learn tictactoe --eps 0,0.1,0.3,0.5,1    # Q-learning from self-play, one run per exploration rate
+buildmyml rl play runs/<name>                         # play the learned table
+```
+
+Dynamic programming and Q-learning use the same equation (a move is worth its reward, or minus the opponent's best
+value in the next position); dynamic programming computes the next position from the rules, Q-learning only sees the
+one actually played. With 10% random moves, self-play still loses to a perfect player after 100,000 games; playing
+every practice move at random learns the exact table, because the target is the best next value, not the move played.
+
 ## Commands
 
 | Command | What it does |
@@ -183,6 +196,7 @@ comes back to `runs/<name>/`. `--upload PATH` sends your own files instead, `--w
 | `run FILE --target COL [...]` | baseline → rules → linear → MLP (→ CNN for an image column), with diagnoses; results in `runs/<name>/` |
 | `make captcha DIR --count N --seed S` | reproducible CAPTCHA images + `labels.csv`, with fingerprints |
 | `tiles ANNOTATIONS --images DIR --out DIR --box x0,y0,x1,y1 [--size 128] [--count-size 256] [--crop 64]` | big images + one row per object → small tiles + `detect.csv` (has an object?), `count.csv` (how many?), `crops.csv` (which class?) for `run` |
+| `rl solve tictactoe` / `rl learn tictactoe --eps 0,0.1,1` / `rl play runs/NAME` | reinforcement learning on tic-tac-toe: dynamic programming's exact table vs Q-learning from play; exploration compared; play the learned table |
 | `count RUN IMAGES... [--truth FILE --box ...] [--out DIR] [--hard-negatives]` | scan whole images with a tile model: connected "yes" windows (has-object model) or the sum of per-cell counts (how-many model); compares with annotations, saves false positives and figures |
 | `colab run --gpu L4,A100 [...] -- RUN-ARGS` | the same `run` on a Colab GPU via the Colab CLI; results back in `runs/<name>/` |
 | `guess NAME` | write your predictions first (time-stamped); `run --name NAME` then compares them with the results |
@@ -209,7 +223,8 @@ functions `log sqrt abs round min max clip bin extract contains len lower upper 
 |---|---|---|
 | v1 | CSV/TSV, type guessing, column expressions, multiple outputs, model ladder, diagnoses, parameter sweeps, reports; CPU / MPS; saved models with `predict`, `serve` (HTTP), `mcp`, Claude Code skill (1.1) | Titanic survival: with the same split and the same ten features built by expressions, it reproduces a hand-written PyTorch experiment (validation: logistic regression 76.7%, MLP-16 80.2%) |
 | v2 | image columns (linear → MLP → CNN), equal-length string outputs, `--val` / `--limit`, `make captcha`, `colab run --gpu L4 / A100`, image models in predict / serve / mcp | self-generated CAPTCHAs: CNN results equal the hand-written experiment (1k / 10k / 100k images) |
-| v3 (in progress) | class imbalance (balanced accuracy, `--balance`), `tiles` (boxes or points → tile datasets), `count` (whole-image counting, comparison with annotations, hard negatives), `--models` | counting seals in public aerial imagery (NOAA Arctic Seals 2019) |
+| v3 | class imbalance (balanced accuracy, `--balance`), `tiles` (boxes or points → tile datasets), `count` (whole-image counting, comparison with annotations, hard negatives), `--models` | counting seals in public aerial imagery (NOAA Arctic Seals 2019) |
+| v4 (in progress) | `rl`: dynamic programming vs tabular Q-learning on tic-tac-toe, exploration, self-play vs a random opponent, play in the terminal | reproduces a hand-written experiment: the same random-number order gives the same table and numbers |
 
 ## Install (development)
 

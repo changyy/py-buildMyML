@@ -72,6 +72,9 @@ def load_events(run_dir):
 def markdown_report(run_dir):
     """events.jsonl → report.md：只用這次執行記錄下來的數字。"""
     ev = load_events(run_dir)
+    if ev and ev[0].get("mode") == "rl":
+        from .rl import rl_report
+        return rl_report(run_dir, ev)
     by = {}
     for e in ev:
         by.setdefault(e["kind"], []).append(e)
