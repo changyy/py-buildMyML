@@ -22,6 +22,8 @@ MODELS = {  # 名稱: (隱藏層, 學習率, 步數)
 
 def metric_name(targets):
     kinds = {t.kind for t in targets}
+    if any(getattr(t, "balanced", False) for t in targets) and kinds <= {"classify", "chars"}:
+        return "平均認出率（balanced accuracy：每一類各自猜對的比例取平均）", True
     if kinds == {"chars"}:
         return "整串正確率（每個位置都對才算對）", True
     if kinds <= {"classify", "chars"}:
@@ -39,8 +41,28 @@ def score(t, pred, idx):
     if t.kind == "chars":
         return float((pred[idx][m] == t.y[idx][m]).all(1).mean())
     if t.kind == "classify":
+        if t.balanced:
+            return float(np.mean(recalls(t, pred, idx)))
         return float((pred[idx][m] == t.y[idx][m]).mean())
     return float(np.abs(pred[idx][m] - t.y[idx][m]).mean())
+
+
+def recalls(t, pred, idx):
+    """每一類的認出率：這一類的列裡，猜對幾成（只算 idx 裡有出現的類別）。"""
+    yt, yp = t.y[idx], pred[idx]
+    return [float((yp[yt == c] == c).mean()) for c in range(len(t.classes)) if (yt == c).any()]
+
+
+def class_note(t, pred, idx):
+    """分類輸出：正確率 + 每一類的認出率（類別不平衡時最重要的一行）。"""
+    if t.kind != "classify":
+        return None
+    m = t.valid()[idx]
+    yt, yp = t.y[idx][m], pred[idx][m]
+    acc = float((yt == yp).mean())
+    parts = [f"{t.classes[c]} {float((yp[yt == c] == c).mean()):.1%}（{int((yt == c).sum()):,} 個）"
+             for c in range(len(t.classes)) if (yt == c).any()]
+    return f"正確率 {acc:.1%}；每一類認出率：" + "、".join(parts)
 
 
 def combined(targets, preds, idx):
@@ -413,7 +435,7 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
             vals = []
             for ftr, fva in kfold(n_rows):
                 Xf, _, _ = encode(ftr, quiet=True)
-                tf = [Target(t.col, ftr) for t in targets]
+                tf = [Target(t.col, ftr, balance=t.class_weight is not None) for t in targets]
                 _, pf, _, _, _ = train_net(Xf, tf, ftr, fva, hidden, lr, steps, device)
                 vals.append(combined(tf, pf, fva))
             cv_res = (float(np.mean(vals)), float(min(vals)), float(max(vals)))
@@ -439,6 +461,8 @@ def run_ladder(cols, inputs, targets, tr, va, rep, device="cpu", ladder="auto", 
             note = confusion_note(t, p, va)
             if note:
                 rep.say(f"錯在哪裡：{note}", 1)
+            if t.kind == "classify" and (t.balanced or len(t.classes) > 2):
+                rep.say(f"val {class_note(t, p, va)}", 1)
         # 決定下一步
         if name == "MLP 16" and ladder == "auto" and prev is not None and higher:
             gain = (r_va or 0) - (prev[1] or 0)
@@ -469,7 +493,7 @@ def choose(trained, higher, rep):
     tol = SIMPLER_WITHIN if higher else 0.005 * abs(key(best))
     pick = next(m for m in scored if abs(key(m) - key(best)) <= tol)
     basis = "5-fold 平均" if pick["cv"] is not None else "val"
-    why = f"{basis}最好" if pick is best else f"跟最好的「{best['name']}」差不到 {SIMPLER_WITHIN:.1%}，選比較簡單的"
+    why = f"{basis} 最好" if pick is best else f"跟最好的「{best['name']}」差不到 {SIMPLER_WITHIN:.1%}，選比較簡單的"
     rep.say(f"\n[選定] {pick['name']}：{why}（{basis} {fmt(key(pick), higher)}）")
     rep.event("chosen", name=pick["name"], basis=basis, score=key(pick), why=why)
     return {**pick, "why": why}

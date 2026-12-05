@@ -20,6 +20,7 @@ means and what it tries next; read that output with the user and explain it. Ans
    where the learning is.
 4. **Run:** `buildmyml run FILE --target COL [--type col:category] [--drop a,b] [--feature "name = expr"] --name NAME`
    - baseline → single-column rules → linear model → MLP 16 → (if it helps and does not overfit) MLP 512×2
+   - imbalanced classes (smallest < 20%): the score is balanced accuracy; quote per-class recall, and try `--balance`
    - small data (< 5,000 rows) also gets 5-fold cross-validation: quote the mean and range, not one val number
    - diagnoses to explain when they appear: 資料洩漏 (leak), 過擬合 (overfitting), 學不起來 (not learning),
      還沒收斂 (not converged), 驗證集小 (small validation set)

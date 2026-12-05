@@ -225,7 +225,7 @@ def cmd_run(a):
     rep.say("為什麼：val 的答案模型練的時候完全不看，最後拿來打分數；只看 train 分數會被「背答案」騙", 1)
     rep.event("split", train=len(tr), val=len(va), seed=None if info["val"] else a.seed)
     try:
-        targets = [Target(cols[t], tr) for t in tnames]
+        targets = [Target(cols[t], tr, balance=a.balance) for t in tnames]
     except DataError as e:
         fail(str(e))
     for t in targets:
@@ -485,6 +485,7 @@ def build_parser():
     sp.add_argument("--ladder", choices=["auto", "all"], default="auto", help="auto：值得才試大模型；all：全部試")
     sp.add_argument("--sweep", default=None, help="參數比較，例如 'lr=0.01,0.001 hidden=16,64'")
     sp.add_argument("--cv", choices=["auto", "on", "off"], default="auto", help="5-fold 交叉驗證（auto：少於 5,000 列才跑）")
+    sp.add_argument("--balance", action="store_true", help="分類：少數類加權（類別不平衡時，讓模型不要只猜多數類）")
     sp.add_argument("--device", default="auto", help="auto | cpu | mps | cuda")
     sp.add_argument("--steps", type=int, default=None, help="圖片模型：訓練幾步（預設約 10 個 epoch，2,000–8,000 步）")
     sp.add_argument("--batch", type=int, default=128, help="圖片模型：每步幾張")

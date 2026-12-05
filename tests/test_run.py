@@ -109,3 +109,24 @@ def test_bad_column_names_fail_clearly(table, tmp_path):
     with pytest.raises(SystemExit) as e:
         main(["run", table, "--target", "nope", "--runs", str(tmp_path / "runs")])
     assert e.value.code == 2
+
+
+def test_imbalanced_target_uses_balanced_accuracy_and_balance_weights(tmp_path, capsys):
+    """5% minority: majority-only guessing is 95% accurate but 50% balanced; --balance raises minority recall."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for i in range(1000):
+        rare = int(rng.random() < 0.05)
+        rows.append([round(rng.normal() + rare * 1.2, 3), round(rng.normal(), 3), rare])
+    p = tmp_path / "rare.csv"
+    write_csv(p, ["a", "b", "rare"], rows)
+    main(["run", str(p), "--target", "rare", "--cv", "off", "--runs", str(tmp_path / "runs"), "--name", "plain"])
+    out = capsys.readouterr().out
+    assert "類別不平衡" in out and "平均認出率" in out and "每一類認出率" in out
+    steps = {e["name"]: e for e in events(tmp_path / "runs" / "plain") if e["kind"] == "step"}
+    assert abs(steps["基準線"]["val"] - 0.5) < 1e-9
+    main(["run", str(p), "--target", "rare", "--cv", "off", "--balance", "--runs", str(tmp_path / "runs"), "--name", "bal"])
+    out = capsys.readouterr().out
+    assert "--balance：訓練時每一類的權重" in out
+    bal = {e["name"]: e for e in events(tmp_path / "runs" / "bal") if e["kind"] == "step"}
+    assert bal["線性模型"]["val"] > steps["線性模型"]["val"]

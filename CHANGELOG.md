@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (v3)
+
+- Class imbalance: when the smallest class is under 20% of train, the main score is balanced accuracy (mean of
+  per-class recall; the baseline is 1 / classes), accuracy and per-class recall are printed for every step;
+  `--balance` weights each class by total / (classes × count) in the loss.
+- Fix: "val最好" spacing in the chosen-model line.
+
 ## 1.20261205.1103111 (v2: images)
 
 - Image columns: a column of image paths (relative to the CSV) or data URIs is typed `image`; pixels are read with

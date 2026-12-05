@@ -190,11 +190,13 @@ def describe_cnn(shape):
 def loss_of(F, t, z, y):
     if t.kind == "chars":
         return F.cross_entropy(z.reshape(-1, len(t.classes)), y.reshape(-1), ignore_index=-1)
+    w = getattr(t, "class_weight", None)
     if t.kind == "classify" and t.width == 1:
         m = y >= 0
-        return F.binary_cross_entropy_with_logits(z[m][:, 0], y[m].float())
+        pw = None if w is None else z.new_tensor([w[1] / w[0]])
+        return F.binary_cross_entropy_with_logits(z[m][:, 0], y[m].float(), pos_weight=pw)
     if t.kind == "classify":
-        return F.cross_entropy(z, y, ignore_index=-1)
+        return F.cross_entropy(z, y, ignore_index=-1, weight=None if w is None else z.new_tensor(w))
     m = ~y.isnan()
     return F.mse_loss(z[m][:, 0], y[m])
 
@@ -378,6 +380,9 @@ def run_image_ladder(cols, image_col, targets, tr, va, rep, device, steps, batch
         for t, p in zip(targets, preds):
             if t.kind == "chars":
                 detail[t.name] = chars_report(t, p, va, rep)
+            elif t.kind == "classify":
+                from .ladder import class_note
+                rep.say(f"val {class_note(t, p, va)}", 1)
         if prev is not None and prev[1] is not None and r_va is not None and higher:
             d = r_va - prev[1]
             rep.say(f"跟「{prev[0]}」比：val {'+' if d >= 0 else ''}{d * 100:.1f} 個百分點；參數是它的 "

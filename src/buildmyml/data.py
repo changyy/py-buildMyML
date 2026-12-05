@@ -230,11 +230,15 @@ class Encoder:
         return (np.where(np.isnan(parts), self.median, parts) - self.mean) / self.std
 
 
-class Target:
-    """一個輸出欄位：分類（類別 / 布林）或回歸（數字）。"""
+IMBALANCED = 0.2   # 最少的一類佔 train 不到 20%：主要指標改用平均認出率（balanced accuracy）
 
-    def __init__(self, col, train_idx):
+
+class Target:
+    """一個輸出欄位：分類（類別 / 布林）、一樣長的字串（每個位置一個分類）或回歸（數字）。"""
+
+    def __init__(self, col, train_idx, balance=False):
         self.col, self.name = col, col.name
+        self.balanced, self.class_weight = False, None
         if col.type in ("category", "boolean"):
             self.kind = "classify"
             counts = {}
@@ -251,6 +255,11 @@ class Target:
             self.width = 1 if len(self.classes) == 2 else len(self.classes)
             m = {k: j for j, k in enumerate(self.classes)}
             self.y = np.array([m.get(v, -1) if v is not None else -1 for v in col.values], dtype=np.int64)
+            n = np.array([counts[k] for k in self.classes], dtype=np.float64)
+            self.shares = n / n.sum()
+            self.balanced = bool(self.shares.min() < IMBALANCED)
+            if balance:   # 每一類的權重 = 總數 /（類別數 × 這一類的數量）：少數類答錯的代價變大
+                self.class_weight = n.sum() / (len(n) * n)
         elif col.type == "text" and chars_shape(col.values):
             self.kind = "chars"
             self.length, alphabet = chars_shape([col.values[i] for i in train_idx])
@@ -281,7 +290,7 @@ class Target:
         if self.kind == "chars":
             st["classes"], st["length"] = self.classes, self.length
         elif self.kind == "classify":
-            st["classes"] = self.classes
+            st["classes"], st["balanced"] = self.classes, self.balanced
         else:
             st["mean"], st["std"] = self.mean, self.std
         return st
@@ -290,6 +299,7 @@ class Target:
     def from_state(cls, st):
         t = cls.__new__(cls)
         t.col, t.name, t.kind, t.width = None, st["name"], st["kind"], st["width"]
+        t.balanced, t.class_weight = st.get("balanced", False), None
         if t.kind == "chars":
             t.classes, t.length = st["classes"], st["length"]
         elif t.kind == "classify":
@@ -319,6 +329,15 @@ class Target:
                     f"模型輸出 {self.length} × {k} = {self.width} 個數字")
         if self.kind == "classify":
             if self.width == 1:
-                return f"二元分類：{self.classes[0]} / {self.classes[1]}（模型輸出 1 個數字：是「{self.classes[1]}」的機率）"
-            return f"{len(self.classes)} 類分類：{', '.join(self.classes[:8])}{' …' if len(self.classes) > 8 else ''}"
+                text = f"二元分類：{self.classes[0]} / {self.classes[1]}（模型輸出 1 個數字：是「{self.classes[1]}」的機率）"
+            else:
+                text = f"{len(self.classes)} 類分類：{', '.join(self.classes[:8])}{' …' if len(self.classes) > 8 else ''}"
+            if self.balanced:
+                j = int(self.shares.argmin())
+                text += (f"\n  類別不平衡：「{self.classes[j]}」只佔 train 的 {self.shares[j]:.1%}，全猜多數類的正確率就有 "
+                         f"{self.shares.max():.1%}。主要指標改用平均認出率（每一類各自猜對的比例取平均），正確率另外列")
+                if self.class_weight is not None:
+                    text += "\n  --balance：訓練時每一類的權重 " + "、".join(
+                        f"{k} ×{w:.2f}" for k, w in zip(self.classes, self.class_weight)) + "（少數類答錯的代價變大）"
+            return text
         return f"回歸：預測數字（train 平均 {self.mean:.4g}、標準差 {self.std:.4g}）"
