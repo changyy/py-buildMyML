@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v4: reinforcement learning)
+## 1.20261206.1121057 (v4: reinforcement learning)
 
 - `rl solve tictactoe`: dynamic programming (value iteration) — every legal position (5,478), what changes in each
   sweep (positions by pieces on the board and new value), the perfect player against a random and a perfect player.
